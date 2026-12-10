@@ -1,14 +1,20 @@
 "use client";
 
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { AutoGrowTextarea } from '@/components/AutoGrowTextarea';
 import { logClient } from '@/utils/clientLogger';
 import { R2_PUBLIC_URL } from '@/utils/config';
+import { getPrinterQualityImage } from '@/utils/wixUtils';
 import { isPdfUrl } from '@/utils/variantUtils';
 
 const PLACEHOLDER_URL = `${R2_PUBLIC_URL}/placeholder.svg`;
+
+function isPreviewableUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return /^(https?:\/\/|wix:image:\/\/)/i.test(trimmed);
+}
 
 export default function NewOrderPage() {
   const router = useRouter();
@@ -21,7 +27,7 @@ export default function NewOrderPage() {
     image_url2: '',
     image_url3: '',
     image_url4: '',
-    quantity: 1,
+    quantity: 1 as number | string,
     print_name: '',
     notes: '',
     is_priority: false,
@@ -30,6 +36,7 @@ export default function NewOrderPage() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState<Record<number, boolean>>({});
   const [formError, setFormError] = useState('');
+  const fileRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   const handleFileUpload = async (slot: number, e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
@@ -61,8 +68,10 @@ export default function NewOrderPage() {
     setFormError('');
     setLoading(true);
 
+    const parsedQty = Math.max(1, parseInt(String(formData.quantity), 10) || 1);
     const dataToSubmit = {
         ...formData,
+        quantity: parsedQty,
         image_url: formData.image_url || PLACEHOLDER_URL
     };
 
@@ -128,7 +137,8 @@ export default function NewOrderPage() {
                     required
                     min="1"
                     value={formData.quantity}
-                    onChange={(e) => setFormData({ ...formData, quantity: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                    onChange={(e) => setFormData({ ...formData, quantity: e.target.value === '' ? '' : (parseInt(e.target.value, 10) || 1) })}
+                    onBlur={() => setFormData(prev => ({ ...prev, quantity: Math.max(1, parseInt(String(prev.quantity), 10) || 1) }))}
                     className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-bold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500 transition-all text-center"
                 />
             </div>
@@ -222,6 +232,7 @@ export default function NewOrderPage() {
                   <div key={slot.key} className="space-y-2">
                     <div className="relative group/upload h-28 bg-slate-50 dark:bg-slate-800 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-blue-400 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 transition-all flex flex-col items-center justify-center cursor-pointer overflow-hidden">
                       <input
+                        ref={(el) => { fileRefs.current[idx] = el; }}
                         type="file"
                         onChange={(e) => handleFileUpload(idx + 1, e)}
                         className="absolute inset-0 opacity-0 cursor-pointer z-10"
@@ -233,13 +244,20 @@ export default function NewOrderPage() {
                             <div className="text-center p-2">
                               <span className="px-2.5 py-1 bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 rounded-lg text-[10px] font-black uppercase">PDF Ready</span>
                             </div>
+                          ) : isPreviewableUrl(url) ? (
+                            <Image src={getPrinterQualityImage(url)} alt={slot.label} fill className="object-contain p-2" unoptimized />
                           ) : (
-                            <Image src={url} alt={slot.label} fill className="object-contain p-2" unoptimized />
+                            <span className="text-[9px] font-bold text-slate-400 px-2 text-center">Invalid URL</span>
                           )}
                           <button
                             type="button"
-                            onClick={(e) => { e.stopPropagation(); setFormData(prev => ({ ...prev, [slot.key]: '' })); }}
-                            className="absolute top-1 right-1 h-5 w-5 bg-red-500 text-white rounded-full flex items-center justify-center text-[10px] font-black opacity-0 group-hover/upload:opacity-100 transition-opacity z-20"
+                            aria-label={`Remove ${slot.label}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (fileRefs.current[idx]) fileRefs.current[idx]!.value = '';
+                              setFormData(prev => ({ ...prev, [slot.key]: '' }));
+                            }}
+                            className="absolute top-1 right-1 h-6 w-6 bg-red-500 text-white rounded-full flex items-center justify-center text-xs font-black opacity-90 sm:opacity-0 sm:group-hover/upload:opacity-100 transition-opacity z-20"
                           >
                             ×
                           </button>

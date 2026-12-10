@@ -21,8 +21,8 @@ export default function LoginPage() {
         redirect: false,
       });
 
-      if (result?.error) {
-        setError(result.error);
+      if (result?.error || !result?.ok) {
+        setError(result?.error || "Invalid email or password");
         setLoading(false);
       } else {
         router.push("/dashboard");

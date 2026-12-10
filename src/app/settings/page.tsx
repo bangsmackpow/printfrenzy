@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { logClient } from "@/utils/clientLogger";
 
 export default function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -29,7 +30,7 @@ export default function SettingsPage() {
         body: JSON.stringify({ currentPassword, newPassword }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setStatus("success");
         setMessage("Password changed successfully!");
@@ -40,7 +41,8 @@ export default function SettingsPage() {
         setStatus("error");
         setMessage(data.error || "Failed to change password");
       }
-    } catch {
+    } catch (err) {
+      logClient.error('settings_password_change_failed', { error: err instanceof Error ? err.message : String(err) });
       setStatus("error");
       setMessage("A network error occurred.");
     }
@@ -91,6 +93,9 @@ export default function SettingsPage() {
                   id="settings-new-password"
                   type="password"
                   autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
+                  placeholder="Min 8 characters"
                   value={newPassword}
                   onChange={e => setNewPassword(e.target.value)}
                   className="w-full px-4 py-4 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all font-bold placeholder:text-slate-400"
@@ -104,6 +109,8 @@ export default function SettingsPage() {
                   id="settings-confirm-password"
                   type="password"
                   autoComplete="new-password"
+                  minLength={8}
+                  maxLength={128}
                   value={confirmPassword}
                   onChange={e => setConfirmPassword(e.target.value)}
                   className="w-full px-4 py-4 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all font-bold placeholder:text-slate-400"

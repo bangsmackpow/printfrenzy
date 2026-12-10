@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type MouseEvent } from 'react';
+import { formatLocalDateTime } from '@/utils/dateUtils';
 
 interface PriorityBadgeProps {
   active?: boolean | number | null;
@@ -11,13 +12,6 @@ interface PriorityBadgeProps {
   label?: string;
   className?: string;
   showText?: boolean;
-}
-
-function formatWhen(at?: string | null): string {
-  if (!at) return '';
-  const d = new Date(at);
-  if (isNaN(d.getTime())) return '';
-  return d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
 export function PriorityBadge({
@@ -33,7 +27,7 @@ export function PriorityBadge({
   const [open, setOpen] = useState(false);
   if (!active) return null;
 
-  const when = formatWhen(at);
+  const when = formatLocalDateTime(at);
   const who = by || 'unknown';
   const title = [
     `${label} — marked by ${who}${when ? ` on ${when}` : ''}`,

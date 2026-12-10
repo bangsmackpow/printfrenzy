@@ -32,6 +32,7 @@ export function Sidebar() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState(false);
   const [focused, setFocused] = useState(false);
   const [activeResultIdx, setActiveResultIdx] = useState(-1);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -49,15 +50,21 @@ export function Sidebar() {
     const controller = new AbortController();
     abortRef.current = controller;
     setSearching(true);
+    setSearchError(false);
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(term)}`, { signal: controller.signal });
       if (res.ok) {
         const data = (await res.json()) as SearchResult[];
         setResults(data);
         setActiveResultIdx(data.length > 0 ? 0 : -1);
+      } else {
+        setSearchError(true);
+        setResults([]);
+        setActiveResultIdx(-1);
       }
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
+        setSearchError(true);
         logClient.error('search_failed', { term, error: err instanceof Error ? err.message : String(err) });
       }
     } finally {
@@ -112,7 +119,9 @@ export function Sidebar() {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setMobileOpen(true);
+        if (window.innerWidth < 768) {
+          setMobileOpen(true);
+        }
         setTimeout(() => inputRef.current?.focus(), 50);
       }
       if (e.key === 'Escape') {
@@ -255,16 +264,22 @@ export function Sidebar() {
                     <p className="text-[10px] font-bold text-slate-400">Searching...</p>
                   </div>
                 )}
-                {!searching && results.length === 0 && (
+                {!searching && searchError && (
+                  <div className="px-4 py-6 text-center">
+                    <p className="text-[10px] font-bold text-red-500">Search error — please try again</p>
+                  </div>
+                )}
+                {!searching && !searchError && results.length === 0 && (
                   <div className="px-4 py-6 text-center">
                     <p className="text-[10px] font-bold text-slate-400">No results for &ldquo;{query}&rdquo;</p>
                   </div>
                 )}
-                {!searching && results.map((result, idx) => (
+                {!searching && !searchError && results.map((result, idx) => (
                   <button
                     key={result.id}
                     type="button"
-                    onMouseDown={() => handleSelect(result)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleSelect(result)}
                     className={`w-full text-left px-4 py-3 border-b border-slate-50 dark:border-slate-700/50 last:border-b-0 transition-colors ${
                       idx === activeResultIdx ? 'bg-blue-50 dark:bg-slate-700' : 'hover:bg-slate-50 dark:hover:bg-slate-700/50'
                     }`}

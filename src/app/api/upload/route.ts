@@ -5,8 +5,14 @@ import { isRateLimited } from "@/utils/rateLimiter";
 import { R2_PUBLIC_URL } from "@/utils/config";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 import { getDB, getBucket } from "@/utils/cloudflare";
+import { verifySameOrigin } from "@/utils/csrf";
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_SVG_SIZE = 512 * 1024; // 512KB cap to prevent Worker regex CPU/OOM exhaustion
+const ISOBMFF_ALLOWED_BRANDS = new Set([
+  'heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'avif', 'avis'
+]);
+
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -21,8 +27,6 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/tiff': 'tiff',
 };
 
-// Each mime maps to a list of acceptable signatures. A signature is a byte pattern
-// plus the offset it must appear at (webp's "WEBP" tag lives at byte 8, not 0).
 type MagicSignature = { bytes: number[]; offset: number };
 const MAGIC_BYTES: Record<string, MagicSignature[]> = {
   'image/png': [{ bytes: [0x89, 0x50, 0x4e, 0x47], offset: 0 }],
@@ -40,24 +44,24 @@ const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
 function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
   const bytes = new Uint8Array(buffer);
 
-  // ISOBMFF containers (HEIC/HEIF/AVIF) carry "ftyp" at byte offset 4.
+  // ISOBMFF containers (HEIC/HEIF/AVIF) carry "ftyp" at bytes 4..7 and major brand at 8..11.
   if (mimeType === 'image/heic' || mimeType === 'image/heif' || mimeType === 'image/avif') {
     if (bytes.length < 12) return false;
-    return bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+    const isFtyp = bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+    if (!isFtyp) return false;
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    return ISOBMFF_ALLOWED_BRANDS.has(brand);
   }
 
   if (mimeType === 'image/svg+xml') {
+    if (bytes.length > MAX_SVG_SIZE) return false;
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
     return /<svg[\s>]/i.test(text);
   }
 
   const signatures = MAGIC_BYTES[mimeType];
-  // Fail-closed: any whitelisted type we don't have a signature for is rejected,
-  // rather than accepted because a client lied about its content-type.
   if (!signatures) return false;
 
-  // webp must match BOTH the RIFF prefix and the WEBP tag; other types have a
-  // single required signature, so matching any entry is sufficient.
   const allMatch = (sigs: MagicSignature[]) => sigs.every((sig) => {
     if (bytes.length < sig.offset + sig.bytes.length) return false;
     for (let i = 0; i < sig.bytes.length; i++) {
@@ -73,41 +77,57 @@ function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
 }
 
 function sanitizeSvg(svgText: string): string {
-  return svgText
-    .replace(/<(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\s(xlink:href|href|src|action)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '');
+  let prev = '';
+  let current = svgText;
+  for (let pass = 0; pass < 5 && current !== prev; pass++) {
+    prev = current;
+    current = current
+      .replace(/<\?[\s\S]*?\?>/g, '')
+      .replace(/<(script|foreignObject|iframe|object|embed|link|meta|style|animate|set|use)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<(script|foreignObject|iframe|object|embed|link|meta|style|animate|set|use)\b[^>]*\/?>/gi, '')
+      .replace(/(?:^|[\s"'`])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ')
+      .replace(/(?:^|[\s"'`])(?:xlink:href|href|src|action)\s*=\s*(?:"[^"]*(?:javascript:|vbscript:|data:|&#)[^"]*"|'[^']*(?:javascript:|vbscript:|data:|&#)[^']*')/gi, ' ');
+  }
+  return current;
 }
 
 export async function POST(req: NextRequest) {
-  const user = await getCurrentUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-  const db = await getDB();
-  if (db) {
-    const limited = await isRateLimited(db, req, "upload", 10, 60); // 10 uploads per 60s
-    if (limited) {
-      return NextResponse.json({ error: "Too many upload requests. Please wait a minute." }, { status: 429 });
-    }
+  if (!verifySameOrigin(req)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const userEmail = user.email;
 
-  try {
-    const formData = await req.formData();
-    const file = formData.get("file") as File;
+  const contentLength = Number(req.headers.get('content-length') || '0');
+  if (Number.isFinite(contentLength) && contentLength > MAX_FILE_SIZE + 1024 * 1024) {
+    return NextResponse.json({ error: `File too large (max ${MAX_FILE_SIZE / (1024 * 1024)}MB)` }, { status: 413 });
+  }
 
-    if (!file) {
-      await log.warn("Upload attempt with no file", { user: userEmail });
+  try {
+    const db = await getDB();
+    if (db) {
+      const limited = await isRateLimited(db, req, "upload", 10, 60, false, `user:${user.id}`);
+      if (limited) {
+        return NextResponse.json({ error: "Too many upload requests. Please wait a minute." }, { status: 429 });
+      }
+    }
+
+    const formData = await req.formData();
+    const rawEntry = formData.get("file");
+
+    if (!(rawEntry instanceof File)) {
+      await log.warn("Upload attempt with no file", { userEmail });
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
     }
+    const file = rawEntry;
 
     const fileContext = {
       filename: file.name,
       size: file.size,
       type: file.type,
-      user: userEmail
+      userEmail
     };
 
     await log.info("Upload started", fileContext);
@@ -123,6 +143,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "File type not allowed" }, { status: 400 });
     }
 
+    const isSvg = file.type === 'image/svg+xml';
+    if (isSvg && file.size > MAX_SVG_SIZE) {
+      await log.warn("Upload rejected: SVG too large", fileContext);
+      return NextResponse.json({ error: "SVG files must be 512KB or smaller" }, { status: 400 });
+    }
+
     const bucket = await getBucket();
     if (!bucket) {
       await log.error("R2 Bucket binding missing", fileContext);
@@ -136,18 +162,18 @@ export async function POST(req: NextRequest) {
     }
 
     let uploadBody: ArrayBuffer | string = rawBuffer;
-    const isSvg = file.type === 'image/svg+xml';
     if (isSvg) {
       uploadBody = sanitizeSvg(new TextDecoder('utf-8', { fatal: false }).decode(rawBuffer));
     }
 
+    const forceDownload = isSvg || file.type === 'application/pdf';
     const key = `uploads/${crypto.randomUUID()}.${ext}`;
 
     await bucket.put(key, uploadBody, {
       httpMetadata: {
         contentType: file.type,
         cacheControl: 'public, max-age=31536000, immutable',
-        ...(isSvg ? { contentDisposition: 'attachment' } : {}),
+        ...(forceDownload ? { contentDisposition: 'attachment' } : {}),
       }
     });
 
@@ -157,7 +183,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, publicUrl });
   } catch (error: unknown) {
-    return sanitizeError(error, { user: userEmail });
+    return sanitizeError(error, { userEmail });
   }
 }
-

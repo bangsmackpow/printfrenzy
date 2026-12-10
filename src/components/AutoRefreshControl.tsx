@@ -1,33 +1,59 @@
 "use client";
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 const REFRESH_KEY = 'pf_queue_refresh';
 const REFRESH_OPTIONS = [
   { value: '60', label: '60s' },
   { value: '30', label: '30s' },
-  { value: '5', label: '5s' },
+  { value: '15', label: '15s' },
   { value: 'disabled', label: 'Off' },
 ];
+const VISIBILITY_COOLDOWN_MS = 10_000;
+
+const refreshListeners = new Set<() => void>();
+
+function subscribeRefreshInterval(listener: () => void): () => void {
+  refreshListeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === REFRESH_KEY) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    refreshListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+function getRefreshSnapshot(): string {
+  if (typeof window === 'undefined') return '60';
+  try {
+    const saved = localStorage.getItem(REFRESH_KEY);
+    if (saved === '5') return '15';
+    return saved && REFRESH_OPTIONS.some((o) => o.value === saved) ? saved : '60';
+  } catch {
+    return '60';
+  }
+}
+
+function getServerRefreshSnapshot(): string {
+  return '60';
+}
 
 interface AutoRefreshControlProps {
   onRefresh: () => void;
 }
 
 export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
-  const [refreshInterval, setRefreshInterval] = useState<string>(() => {
-    if (typeof window === 'undefined') return '60';
-    const saved = localStorage.getItem(REFRESH_KEY);
-    return saved && REFRESH_OPTIONS.some((o) => o.value === saved) ? saved : '60';
-  });
-  const [countdown, setCountdown] = useState<number | null>(() => {
-    if (typeof window === 'undefined') return 60;
-    const saved = localStorage.getItem(REFRESH_KEY);
-    if (saved === 'disabled') return null;
-    return saved && REFRESH_OPTIONS.some((o) => o.value === saved) ? parseInt(saved, 10) : 60;
-  });
+  const refreshInterval = useSyncExternalStore(
+    subscribeRefreshInterval,
+    getRefreshSnapshot,
+    getServerRefreshSnapshot
+  );
+  const [countdown, setCountdown] = useState<number>(60);
 
-  const lastActivityRef = useRef(0);
+  const lastInteractionRef = useRef(0);
+  const lastVisibilityRefreshRef = useRef(0);
   const onRefreshRef = useRef(onRefresh);
 
   useEffect(() => {
@@ -35,21 +61,19 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
   }, [onRefresh]);
 
   useEffect(() => {
-    lastActivityRef.current = Date.now();
-    const markActive = () => {
-      lastActivityRef.current = Date.now();
+    const markInteraction = (e: Event) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+        lastInteractionRef.current = Date.now();
+      }
     };
-    const events: (keyof WindowEventMap)[] = [
-      'mousemove',
-      'mousedown',
-      'keydown',
-      'touchstart',
-      'wheel',
-      'focus',
-      'scroll',
-    ];
-    events.forEach((e) => window.addEventListener(e, markActive, { passive: true }));
-    return () => events.forEach((e) => window.removeEventListener(e, markActive));
+    window.addEventListener('keydown', markInteraction, { passive: true });
+    window.addEventListener('pointerdown', markInteraction, { passive: true });
+    return () => {
+      window.removeEventListener('keydown', markInteraction);
+      window.removeEventListener('pointerdown', markInteraction);
+    };
   }, []);
 
   useEffect(() => {
@@ -61,15 +85,13 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
         return;
       }
-      const idleMs = Date.now() - lastActivityRef.current;
-      if (idleMs < 1000) {
-        remaining = seconds;
-        setCountdown(seconds);
+      if (Date.now() - lastInteractionRef.current < 2500) {
         return;
       }
       if (remaining <= 1) {
         remaining = seconds;
         setCountdown(seconds);
+        lastVisibilityRefreshRef.current = Date.now();
         onRefreshRef.current();
       } else {
         remaining -= 1;
@@ -79,9 +101,13 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
-        remaining = seconds;
-        setCountdown(seconds);
-        onRefreshRef.current();
+        const now = Date.now();
+        if (now - lastVisibilityRefreshRef.current >= VISIBILITY_COOLDOWN_MS) {
+          lastVisibilityRefreshRef.current = now;
+          remaining = seconds;
+          setCountdown(seconds);
+          onRefreshRef.current();
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -93,10 +119,15 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
   }, [refreshInterval]);
 
   const handleRefreshChange = (value: string) => {
-    setRefreshInterval(value);
-    localStorage.setItem(REFRESH_KEY, value);
-    setCountdown(value === 'disabled' ? null : parseInt(value, 10));
-    lastActivityRef.current = Date.now();
+    try {
+      localStorage.setItem(REFRESH_KEY, value);
+    } catch {
+      // ignore storage errors
+    }
+    refreshListeners.forEach((l) => l());
+    if (value !== 'disabled') {
+      setCountdown(parseInt(value, 10));
+    }
   };
 
   return (
@@ -113,7 +144,7 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
           </option>
         ))}
       </select>
-      {countdown !== null ? (
+      {refreshInterval !== 'disabled' ? (
         <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 whitespace-nowrap pr-2 tabular-nums">
           <span
             className={`h-2 w-2 rounded-full ${

@@ -3,6 +3,11 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 export interface CloudflareBindings {
   DB: D1Database;
   BUCKET: R2Bucket;
+  CF_VERSION_METADATA?: {
+    id?: string;
+    tag?: string;
+    timestamp?: string;
+  };
   [key: string]: unknown;
 }
 

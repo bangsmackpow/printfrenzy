@@ -25,65 +25,45 @@ interface ToastNotificationProps {
   onNotificationClick?: (notification: Notification) => void;
 }
 
-function toSqliteUtc(d: Date): string {
-  return d.toISOString().slice(0, 19).replace('T', ' ');
-}
-
 export function useNotifications() {
   const { data: session } = useSession();
+  const userEmail = session?.user?.email || null;
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  const lastPollRef = useRef<string | null>(null);
+  const maxIdRef = useRef<number>(0);
   const seenIdsRef = useRef<Set<number>>(new Set());
-
-  const addError = useCallback((error: string, traceId?: string, details?: Record<string, unknown>) => {
-    const id = Date.now();
-    setNotifications(prev => [{
-      id,
-      user_email: '',
-      order_id: '',
-      order_number: 'ERROR',
-      customer_name: 'Diagnostic',
-      product_name: error,
-      from_stage: '',
-      to_stage: '',
-      moved_by: 'System',
-      read: 0,
-      timestamp: new Date().toISOString(),
-      type: 'ERROR',
-      errorDetails: details,
-      traceId
-    }, ...prev]);
-  }, []);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const pollNotifications = useCallback(async () => {
-    if (!session) return;
+    if (!userEmail) return;
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     try {
-      const url = lastPollRef.current
-        ? `/api/notifications/poll?since=${encodeURIComponent(lastPollRef.current)}`
+      const url = maxIdRef.current > 0
+        ? `/api/notifications/poll?after_id=${maxIdRef.current}`
         : '/api/notifications/poll';
       const res = await fetch(url);
       if (res.ok) {
         const data = (await res.json()) as Notification[];
         const fresh = data.filter((n) => !seenIdsRef.current.has(n.id));
         if (fresh.length > 0) {
-          fresh.forEach((n) => seenIdsRef.current.add(n.id));
+          for (const n of fresh) {
+            seenIdsRef.current.add(n.id);
+            if (n.id > maxIdRef.current) maxIdRef.current = n.id;
+          }
           setNotifications(prev => [...fresh.map((n) => ({ ...n, type: 'INFO' as const })), ...prev]);
         }
-        lastPollRef.current = toSqliteUtc(new Date());
       }
     } catch (err) {
       logClient.error('notifications_poll_failed', { error: err instanceof Error ? err.message : String(err) });
     }
-  }, [session]);
+  }, [userEmail]);
 
   useEffect(() => {
-    if (!session) return;
+    if (!userEmail) return;
     void pollNotifications();
     const interval = setInterval(() => {
       void pollNotifications();
-    }, 10000);
+    }, 30000);
     const onVis = () => {
       if (document.visibilityState === 'visible') void pollNotifications();
     };
@@ -92,51 +72,59 @@ export function useNotifications() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [session, pollNotifications]);
+  }, [userEmail, pollNotifications]);
+
+  useEffect(() => {
+    const timerBox = copyTimerRef;
+    return () => {
+      const id = timerBox.current;
+      if (id) clearTimeout(id);
+    };
+  }, []);
 
   const dismissNotification = useCallback((id: number) => {
+    let wasServerNotif = false;
     setNotifications(prev => {
       const target = prev.find(n => n.id === id);
-      if (target?.type !== 'ERROR') {
-        fetch('/api/notifications/read', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ids: [id] }),
-        }).catch((err) => {
-          logClient.error('notifications_mark_read_failed', { id, error: err instanceof Error ? err.message : String(err) });
-        });
-      }
+      wasServerNotif = target?.type !== 'ERROR';
       return prev.filter(n => n.id !== id);
     });
+
+    if (wasServerNotif) {
+      void fetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [id] }),
+      }).then((res) => {
+        if (!res.ok) {
+          logClient.error('notifications_mark_read_failed', { id, status: res.status });
+        }
+      }).catch((err) => {
+        logClient.error('notifications_mark_read_failed', { id, error: err instanceof Error ? err.message : String(err) });
+      });
+    }
   }, []);
 
   const dismissAll = useCallback(() => {
     setNotifications([]);
-    fetch('/api/notifications/read', {
+    void fetch('/api/notifications/read', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
+    }).then((res) => {
+      if (!res.ok) {
+        logClient.error('notifications_mark_all_read_failed', { status: res.status });
+      }
     }).catch((err) => {
       logClient.error('notifications_mark_all_read_failed', { error: err instanceof Error ? err.message : String(err) });
     });
   }, []);
 
-  return { notifications, dismissNotification, dismissAll, pollNotifications, addError, copiedId, setCopiedId };
+  return { notifications, dismissNotification, dismissAll, pollNotifications, copiedId, setCopiedId, copyTimerRef };
 }
 
 export function ToastNotifications({ onNotificationClick }: ToastNotificationProps) {
-  const { notifications, dismissNotification, dismissAll, copiedId, setCopiedId } = useNotifications();
-
-  useEffect(() => {
-    const handleGlobalError = (e: Event) => {
-      const custom = e as CustomEvent<unknown>;
-      if (custom.detail) {
-        // Reserved for global error event listeners
-      }
-    };
-    window.addEventListener('pf-error', handleGlobalError);
-    return () => window.removeEventListener('pf-error', handleGlobalError);
-  }, []);
+  const { notifications, dismissNotification, dismissAll, copiedId, setCopiedId, copyTimerRef } = useNotifications();
 
   if (notifications.length === 0) return null;
 
@@ -161,14 +149,15 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
     try {
       await navigator.clipboard.writeText(data);
       setCopiedId(notif.id);
-      setTimeout(() => setCopiedId(null), 1500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedId(null), 1500);
     } catch (err) {
       logClient.error('notifications_copy_diag_failed', { error: err instanceof Error ? err.message : String(err) });
     }
   };
 
   return (
-    <div className="fixed top-4 right-4 z-[100] flex flex-col gap-3 max-w-md w-full pointer-events-none">
+    <div className="fixed top-4 left-4 right-4 sm:left-auto sm:right-4 sm:w-full sm:max-w-md z-[100] flex flex-col gap-3 pointer-events-none">
       <div className="flex justify-end pointer-events-auto mb-1">
         {notifications.length > 1 && (
           <button
@@ -182,7 +171,7 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
       {notifications.slice(0, 5).map((notif) => (
         <div
           key={notif.id}
-          className={`pointer-events-auto rounded-2xl shadow-2xl border p-5 animate-in slide-in-from-right-full fade-in duration-300 cursor-pointer hover:shadow-3xl transition-shadow ${
+          className={`pointer-events-auto rounded-2xl shadow-2xl border p-5 cursor-pointer hover:shadow-xl transition-shadow ${
             notif.type === 'ERROR'
               ? 'bg-red-50 dark:bg-red-950/90 border-red-200 dark:border-red-800'
               : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'

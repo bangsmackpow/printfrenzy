@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     role TEXT DEFAULT 'USER', -- 'ADMIN', 'USER'
     theme TEXT DEFAULT 'light',
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -101,19 +102,32 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_poll ON notifications (user_email, read, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_order_id ON notifications (order_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_order_number ON notifications (order_number);
+CREATE INDEX IF NOT EXISTS idx_notifications_read_timestamp ON notifications (read, timestamp);
+CREATE INDEX IF NOT EXISTS idx_notification_subscriptions_stage ON notification_subscriptions (stage);
 
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders (order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_source_order_number ON orders (source_order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_is_priority ON orders (is_priority);
-CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action_type ON audit_logs (action_type);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user_email ON audit_logs (user_email);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs (timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action_timestamp ON audit_logs (action_type, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_timestamp ON audit_logs (user_email, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_order_id ON audit_logs (order_id);
 CREATE INDEX IF NOT EXISTS idx_shipments_order_number ON shipments (order_number);
+CREATE INDEX IF NOT EXISTS idx_shipments_created_at ON shipments (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_shipments_order_customer_created ON shipments (order_number, customer_name, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    event_id TEXT PRIMARY KEY,
+    received_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_events_received_at ON webhook_events (received_at);
 
 CREATE TABLE IF NOT EXISTS rate_limits (
     id TEXT PRIMARY KEY,

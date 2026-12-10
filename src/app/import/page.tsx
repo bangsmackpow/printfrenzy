@@ -46,7 +46,8 @@ export default function CSVImport() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
-    if (selectedFile && selectedFile.name.toLowerCase().endsWith('.csv')) {
+    if (!selectedFile) return;
+    if (selectedFile.name.toLowerCase().endsWith('.csv')) {
       setFile(selectedFile);
       resetFlow();
     } else {
@@ -91,7 +92,7 @@ export default function CSVImport() {
         method: "POST",
         body: formData
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setStatus("success");
         setResults({ count: data.count, skipped: data.skipped || 0 });
@@ -124,7 +125,7 @@ export default function CSVImport() {
         method: "POST",
         body: formData
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         const rows: PreviewRow[] = data.rows || [];
         setPreviewRows(rows);
@@ -185,7 +186,7 @@ export default function CSVImport() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ batch_name: batchName, rows })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setStatus("success");
         setResults({ count: data.count, skipped: data.skipped || 0 });
@@ -209,6 +210,8 @@ export default function CSVImport() {
   const duplicateCount = previewRows ? previewRows.filter(r => r.duplicate).length : 0;
   const newCount = previewRows ? previewRows.length - duplicateCount : 0;
 
+  const isBusy = status === "uploading" || status === "importing";
+
   return (
     <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950 py-16 px-4">
       <div className="max-w-6xl mx-auto">
@@ -221,16 +224,18 @@ export default function CSVImport() {
         <div className="flex justify-center mb-8">
           <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 flex gap-1">
             <button
+              disabled={isBusy}
               onClick={() => { setMode("quick"); resetFlow(); }}
-              className={`px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+              className={`px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50 ${
                 mode === "quick" ? "bg-slate-900 dark:bg-blue-600 text-white shadow-lg" : "text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
               }`}
             >
               Quick Import
             </button>
             <button
+              disabled={isBusy}
               onClick={() => { setMode("review"); resetFlow(); }}
-              className={`px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+              className={`px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50 ${
                 mode === "review" ? "bg-blue-600 text-white shadow-lg" : "text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
               }`}
             >
@@ -260,11 +265,13 @@ export default function CSVImport() {
 
             {/* Drop Zone */}
             <div 
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`relative border-2 border-dashed rounded-3xl p-12 text-center transition-all cursor-pointer group ${
+              onDragOver={isBusy ? undefined : handleDragOver}
+              onDragLeave={isBusy ? undefined : handleDragLeave}
+              onDrop={isBusy ? undefined : handleDrop}
+              onClick={() => { if (!isBusy) fileInputRef.current?.click(); }}
+              className={`relative border-2 border-dashed rounded-3xl p-12 text-center transition-all group ${
+                isBusy ? "opacity-60 cursor-not-allowed border-slate-200 dark:border-slate-700" : "cursor-pointer"
+              } ${
                 isDragging 
                   ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/30 scale-[1.01]" 
                   : file 

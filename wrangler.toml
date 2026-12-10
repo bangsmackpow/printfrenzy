@@ -3,12 +3,19 @@ main = ".open-next/worker.js"
 compatibility_date = "2026-09-11" # Keep current; see https://developers.cloudflare.com/workers/configuration/compatibility-dates/
 compatibility_flags = [ "nodejs_compat", "global_fetch_strictly_public" ]
 
+[placement]
+mode = "smart"
+
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [assets]
 directory = ".open-next/assets"
 binding = "ASSETS"
 
 [observability]
 enabled = true
+head_sampling_rate = 0.1
 
 [[d1_databases]]
 binding = "DB"

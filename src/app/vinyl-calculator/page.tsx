@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 
 type PricingMode = 'SIMPLE' | 'LAYERED' | 'PRINTED';
@@ -48,7 +48,9 @@ export default function VinylCalculator() {
   const [quantity, setQuantity] = useState<number>(1);
   const [weedingDifficulty, setWeedingDifficulty] = useState<number>(0); // 0-100% extra
   const [quoteNotes, setQuoteNotes] = useState<string>("");
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
   const [quoteRef] = useState<string>(() => Date.now().toString().slice(-6));
+  const quoteDate = mounted ? new Date().toLocaleDateString() : "";
 
   const handleModeChange = (newMode: PricingMode) => {
     setMode(newMode);
@@ -245,7 +247,7 @@ export default function VinylCalculator() {
 
                 <div className="mt-12">
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2">Total Customer Quote</p>
-                    <div className="text-7xl font-black tracking-tighter italic text-blue-500">
+                    <div className="text-5xl sm:text-6xl font-black tracking-tighter italic text-blue-500 break-words">
                         ${calculation.finalTotal.toFixed(2)}
                     </div>
                     <div className="flex items-center gap-2 mt-4">
@@ -266,16 +268,16 @@ export default function VinylCalculator() {
       </div>
 
       {/* Printable Quote Sheet */}
-      <div className="print-only fixed inset-0 bg-white text-black p-12 z-[200]">
+      <div className="print-only bg-white text-black p-12">
           <div className="max-w-3xl mx-auto space-y-12">
               <header className="flex justify-between items-start border-b-4 border-black pb-8">
                   <div>
                       <h1 className="text-4xl font-black uppercase italic tracking-tighter">Production Quote</h1>
-                      <p className="text-slate-500 font-bold mt-1">Ref: {quoteRef}</p>
+                      <p className="text-slate-500 font-bold mt-1">Ref: {mounted ? quoteRef : ''}</p>
                   </div>
                   <div className="text-right">
                       <p className="text-2xl font-black italic">RGC SIGNS</p>
-                      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mt-1">{new Date().toLocaleDateString()}</p>
+                      <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 mt-1">{quoteDate}</p>
                   </div>
               </header>
 

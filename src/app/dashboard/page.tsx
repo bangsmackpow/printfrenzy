@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback, useMemo } from 'react';
+import { useEffect, useState, Suspense, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
@@ -52,13 +52,19 @@ function DashboardContent() {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [filter, setFilter] = useState<OrderStatus | 'ALL'>('RECEIVED');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [lightboxImages, setLightboxImages] = useState<string[] | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ images: string[]; initialIndex: number } | null>(null);
   const [detailItem, setDetailItem] = useState<Order | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [showSubscriptions, setShowSubscriptions] = useState(false);
   const [subscriptions, setSubscriptions] = useState<string[]>([]);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
+  const mutationStampRef = useRef(0);
 
   const toggleSubscription = async (stage: OrderStatus) => {
     const isSubscribed = subscriptions.includes(stage);
@@ -72,9 +78,12 @@ function DashboardContent() {
         setSubscriptions(prev =>
           isSubscribed ? prev.filter(s => s !== stage) : [...prev, stage]
         );
+      } else {
+        setActionError('Failed to update notification subscription.');
       }
     } catch (err) {
       logClient.error('dashboard_toggle_subscription_failed', { stage, error: err instanceof Error ? err.message : String(err) });
+      setActionError('Network error updating notification subscription.');
     }
   };
 
@@ -85,37 +94,52 @@ function DashboardContent() {
   }, []);
 
   const fetchItems = useCallback(async (silent = false) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+    const startedMutationStamp = mutationStampRef.current;
+
     if (!silent) setLoading(true);
     try {
-      const res = await fetch('/api/orders');
+      const res = await fetch('/api/orders', { signal: controller.signal });
+      if (seq !== fetchSeqRef.current) return;
       if (res.ok) {
-        setItems(await res.json());
+        const data = await res.json();
+        // Discard stale background refresh if a mutation happened while the GET was in flight.
+        if (silent && mutationStampRef.current !== startedMutationStamp) return;
+        setItems(data);
         setActionError(null);
+      } else if (res.status === 401) {
+        setActionError('Your session expired. Please sign in again.');
       } else if (!silent) {
         setActionError('Failed to load production queue. Please retry.');
       }
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       logClient.error('dashboard_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
       if (!silent) setActionError('Network error while loading production queue.');
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, []);
-  
+
   const handleSync = async () => {
     setSyncing(true);
+    setActionError(null);
+    setSyncMessage(null);
     try {
       const res = await fetch('/api/orders/sync', { method: 'POST' });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        alert(`Sync Complete!\nAdded: ${data.added}\nAlready exists: ${data.skipped}`);
-        fetchItems();
+        setSyncMessage(`Wix Sync complete — Added: ${data.added ?? 0}, Skipped: ${data.skipped ?? 0}`);
+        void fetchItems(true);
       } else {
-        alert("Sync Failed: " + (data.error || "Unknown error"));
+        setActionError("Wix Sync failed: " + (data.error || "Unknown error"));
       }
     } catch (err) {
       logClient.error('dashboard_sync_failed', { error: err instanceof Error ? err.message : String(err) });
-      alert("Sync failed to execute.");
+      setActionError("Wix Sync failed to execute.");
     } finally {
       setSyncing(false);
     }
@@ -156,11 +180,26 @@ function DashboardContent() {
         if (!ignore) setLoading(false);
       }
     })();
-    return () => { ignore = true; };
+    return () => {
+      ignore = true;
+      fetchAbortRef.current?.abort();
+    };
   }, [authStatus, router]);
 
-  const updateStatus = async (orderId: string, newStatus: OrderStatus) => {
+  const setItemBusy = (id: string, busy: boolean) => {
+    setBusyIds(prev => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const updateStatus = async (orderId: string, currentStatus: OrderStatus, newStatus: OrderStatus) => {
+    if (currentStatus === newStatus || busyIds.has(orderId)) return;
     setActionError(null);
+    setItemBusy(orderId, true);
+    mutationStampRef.current += 1;
     try {
       const res = await fetch(`/api/orders/status`, {
         method: 'POST',
@@ -169,6 +208,7 @@ function DashboardContent() {
       });
 
       if (res.ok) {
+        mutationStampRef.current += 1;
         setItems(prev => prev.map(item => item.id === orderId ? { ...item, status: newStatus } : item));
       } else {
         const data = await res.json().catch(() => ({}));
@@ -177,34 +217,46 @@ function DashboardContent() {
     } catch (err) {
       logClient.error('dashboard_status_update_failed', { orderId, newStatus, error: err instanceof Error ? err.message : String(err) });
       setActionError('Network error while updating item status');
+    } finally {
+      setItemBusy(orderId, false);
     }
   };
 
   const bulkUpdateStatus = async (newStatus: OrderStatus) => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || bulkBusy) return;
     setActionError(null);
+    setBulkBusy(true);
+    mutationStampRef.current += 1;
+    const idsSnapshot = [...selectedIds];
     try {
       const res = await fetch(`/api/orders/bulk-status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderIds: selectedIds, status: newStatus }),
+        body: JSON.stringify({ orderIds: idsSnapshot, status: newStatus }),
       });
 
       if (res.ok) {
-        setItems(prev => prev.map(item => selectedIds.includes(item.id) ? { ...item, status: newStatus } : item));
+        mutationStampRef.current += 1;
+        const idSet = new Set(idsSnapshot);
+        setItems(prev => prev.map(item => idSet.has(item.id) ? { ...item, status: newStatus } : item));
         setSelectedIds([]);
       } else {
         const data = await res.json().catch(() => ({}));
         setActionError(data.error || 'Bulk status update failed');
       }
     } catch (err) {
-      logClient.error('dashboard_bulk_status_update_failed', { newStatus, count: selectedIds.length, error: err instanceof Error ? err.message : String(err) });
+      logClient.error('dashboard_bulk_status_update_failed', { newStatus, count: idsSnapshot.length, error: err instanceof Error ? err.message : String(err) });
       setActionError('Network error during bulk status update');
+    } finally {
+      setBulkBusy(false);
     }
   };
 
   const toggleItemPriority = async (id: string, next: boolean) => {
+    if (busyIds.has(id)) return;
     setActionError(null);
+    setItemBusy(id, true);
+    mutationStampRef.current += 1;
     try {
       const res = await fetch('/api/orders/priority', {
         method: 'POST',
@@ -212,6 +264,7 @@ function DashboardContent() {
         body: JSON.stringify({ scope: 'item', id, is_priority: next }),
       });
       if (res.ok) {
+        mutationStampRef.current += 1;
         const actor = session?.user?.email || undefined;
         const now = new Date().toISOString();
         setItems(prev => prev.map(item => item.id === id ? {
@@ -227,11 +280,16 @@ function DashboardContent() {
     } catch (err) {
       logClient.error('dashboard_item_priority_failed', { id, next, error: err instanceof Error ? err.message : String(err) });
       setActionError('Network error while updating item priority');
+    } finally {
+      setItemBusy(id, false);
     }
   };
 
   const toggleBatchPriority = async (orderNumber: string, next: boolean) => {
+    if (busyIds.has(`batch:${orderNumber}`)) return;
     setActionError(null);
+    setItemBusy(`batch:${orderNumber}`, true);
+    mutationStampRef.current += 1;
     try {
       const res = await fetch('/api/orders/priority', {
         method: 'POST',
@@ -239,6 +297,7 @@ function DashboardContent() {
         body: JSON.stringify({ scope: 'batch', order_number: orderNumber, is_priority: next }),
       });
       if (res.ok) {
+        mutationStampRef.current += 1;
         const actor = session?.user?.email || undefined;
         const now = new Date().toISOString();
         setItems(prev => prev.map(item => item.order_number === orderNumber ? {
@@ -254,6 +313,8 @@ function DashboardContent() {
     } catch (err) {
       logClient.error('dashboard_batch_priority_failed', { orderNumber, next, error: err instanceof Error ? err.message : String(err) });
       setActionError('Network error while updating batch priority');
+    } finally {
+      setItemBusy(`batch:${orderNumber}`, false);
     }
   };
 
@@ -372,7 +433,7 @@ function DashboardContent() {
   };
 
   return (
-    <div className="p-4 sm:p-8 max-w-[1600px] mx-auto min-h-screen">
+    <div className={`p-4 sm:p-8 max-w-[1600px] mx-auto min-h-screen ${selectedIds.length > 0 ? 'pb-28' : ''}`}>
       <header className="flex flex-wrap justify-between items-end gap-6 mb-10">
         <div>
           <div className="flex items-center gap-3 mb-2">
@@ -436,6 +497,13 @@ function DashboardContent() {
         </div>
       </header>
 
+      {syncMessage && (
+        <div className="mb-8 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-200 px-5 py-3.5 rounded-2xl flex items-center justify-between gap-4">
+          <p className="text-xs font-bold">{syncMessage}</p>
+          <button onClick={() => setSyncMessage(null)} aria-label="Dismiss sync notice" className="text-emerald-500 hover:text-emerald-800 font-black">×</button>
+        </div>
+      )}
+
       {actionError && (
         <div className="mb-8 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-200 px-5 py-3.5 rounded-2xl flex items-center justify-between gap-4">
           <p className="text-xs font-bold">{actionError}</p>
@@ -486,13 +554,14 @@ function DashboardContent() {
             <p className="text-[10px] font-black uppercase tracking-widest">Selected</p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
-            {(['ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED'] as OrderStatus[]).map(status => (
+            {STAGES.map(status => (
               <button 
                 key={status}
+                disabled={bulkBusy}
                 onClick={() => bulkUpdateStatus(status)}
-                className="px-4 py-2 bg-white/5 hover:bg-white/15 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border border-white/5"
+                className="px-4 py-2 bg-white/5 hover:bg-white/15 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border border-white/5 disabled:opacity-40"
               >
-                Move to {status}
+                {status === 'RECEIVED' ? 'Move to New' : `Move to ${status}`}
               </button>
             ))}
           </div>
@@ -557,6 +626,7 @@ function DashboardContent() {
 
                   <div className="flex flex-wrap gap-2">
                     <button
+                        disabled={busyIds.has(`batch:${orderNum}`)}
                         onClick={() => toggleBatchPriority(orderNum, !batchPriority)}
                         title={batchPriority ? 'Remove priority from this entire batch' : 'Mark this entire batch as priority'}
                         className={`px-5 py-3 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-sm border flex items-center gap-2 ${
@@ -644,9 +714,13 @@ function DashboardContent() {
                               );
                             }
                             return (
-                              <div
-                                className="w-full h-full cursor-pointer"
-                                onClick={() => setLightboxImages(allImages.length ? allImages : null)}
+                              <button
+                                type="button"
+                                className="w-full h-full cursor-pointer text-left"
+                                onClick={() => {
+                                  const nonPlaceholder = allImages.filter(img => !img.includes('placeholder.svg'));
+                                  if (nonPlaceholder.length > 0) setLightboxState({ images: nonPlaceholder, initialIndex: 0 });
+                                }}
                               >
                                 <Image 
                                   src={getPrinterQualityImage(item.image_url)} 
@@ -655,16 +729,17 @@ function DashboardContent() {
                                   className="object-contain p-6 group-hover:scale-110 transition-transform duration-700 ease-out"
                                   unoptimized
                                 />
-                              </div>
+                              </button>
                             );
                           }
                           return (
                             <div className="grid grid-cols-2 grid-rows-2 w-full h-full gap-px bg-slate-100 dark:bg-slate-700">
                               {allImages.slice(0, 4).map((img, idx) => (
-                                <div
+                                <button
+                                  type="button"
                                   key={idx}
                                   className="relative bg-slate-50 dark:bg-slate-800 cursor-pointer hover:bg-blue-50 transition-colors"
-                                  onClick={() => setLightboxImages(allImages)}
+                                  onClick={() => setLightboxState({ images: allImages, initialIndex: idx })}
                                 >
                                   {isPdfUrl(img) ? (
                                     <div className="w-full h-full flex items-center justify-center text-[10px] font-black uppercase text-blue-600">PDF</div>
@@ -677,7 +752,7 @@ function DashboardContent() {
                                       unoptimized
                                     />
                                   )}
-                                </div>
+                                </button>
                               ))}
                             </div>
                           );
@@ -725,6 +800,7 @@ function DashboardContent() {
                         </div>
 
                         <button
+                          disabled={busyIds.has(item.id)}
                           onClick={(e) => { e.stopPropagation(); toggleItemPriority(item.id, !item.is_priority); }}
                           title={item.is_priority ? 'Remove priority from this item' : 'Mark this item as priority'}
                           className={`mb-3 w-full py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border flex items-center justify-center gap-1.5 ${
@@ -760,17 +836,18 @@ function DashboardContent() {
                                 </button>
                             </div>
                             <div className="grid grid-cols-2 gap-2">
-                                {(['ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED'] as const).map((s) => (
+                                {STAGES.map((s) => (
                                     <button
                                         key={s}
-                                        onClick={() => updateStatus(item.id, s)}
-                                        className={`py-2 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] transition-all border ${
+                                        disabled={item.status === s || busyIds.has(item.id)}
+                                        onClick={() => updateStatus(item.id, item.status, s)}
+                                        className={`py-2 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] transition-all border disabled:cursor-default ${
                                             item.status === s 
                                                 ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-100 dark:shadow-none' 
-                                                : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-blue-200 hover:text-blue-600'
+                                                : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-blue-200 hover:text-blue-600 disabled:opacity-40'
                                         }`}
                                     >
-                                        {s}
+                                        {s === 'RECEIVED' ? 'New' : s}
                                     </button>
                                 ))}
                             </div>
@@ -786,7 +863,13 @@ function DashboardContent() {
       )}
 
       <ToastNotifications onNotificationClick={handleNotificationClick} />
-      {lightboxImages && <ImageLightbox images={lightboxImages} onClose={() => setLightboxImages(null)} />}
+      {lightboxState && (
+        <ImageLightbox
+          images={lightboxState.images}
+          initialIndex={lightboxState.initialIndex}
+          onClose={() => setLightboxState(null)}
+        />
+      )}
       {detailItem && (() => {
         const liveItem = items.find(i => i.id === detailItem.id);
         return liveItem ? (
@@ -794,7 +877,17 @@ function DashboardContent() {
             key={liveItem.id}
             item={liveItem}
             onClose={() => setDetailItem(null)}
-            onPriorityChange={(u) => setItems(prev => prev.map(i => i.id === liveItem.id ? { ...i, is_priority: u.is_priority ? 1 : 0, priority_note: u.priority_note } : i))}
+            onPriorityChange={(u) => {
+              const actor = session?.user?.email || undefined;
+              const now = new Date().toISOString();
+              setItems(prev => prev.map(i => i.id === liveItem.id ? {
+                ...i,
+                is_priority: u.is_priority ? 1 : 0,
+                priority_note: u.priority_note,
+                priority_by: u.is_priority ? actor : undefined,
+                priority_at: u.is_priority ? now : undefined,
+              } : i));
+            }}
           />
         ) : null;
       })()}

@@ -8,15 +8,18 @@ import { isPdfUrl } from '@/utils/variantUtils';
 
 interface ImageLightboxProps {
   images: string[];
+  initialIndex?: number;
   onClose: () => void;
 }
 
-export function ImageLightbox({ images, onClose }: ImageLightboxProps) {
-  const [currentIndex, setCurrentIndex] = useState(0);
-
+export function ImageLightbox({ images, initialIndex = 0, onClose }: ImageLightboxProps) {
   const placeholderPrefix = `${R2_PUBLIC_URL.replace(/^https?:\/\//, '')}/placeholder.svg`;
   const validImages = images.filter(
     (img) => typeof img === 'string' && img.length > 0 && !img.includes(placeholderPrefix) && !img.includes('r2.dev/placeholder.svg')
+  );
+
+  const [currentIndex, setCurrentIndex] = useState(() =>
+    Math.min(Math.max(0, initialIndex), Math.max(validImages.length - 1, 0))
   );
 
   useEffect(() => {
@@ -42,15 +45,15 @@ export function ImageLightbox({ images, onClose }: ImageLightboxProps) {
       onClick={onClose}
     >
       <div className="relative max-w-5xl max-h-[90vh] w-full flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
-        <button
-          onClick={onClose}
-          aria-label="Close image preview"
-          className="absolute -top-11 right-0 text-white/80 hover:text-white transition-colors"
-        >
-          <svg className="h-8 w-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-        </button>
-
         <div className="relative w-full aspect-square max-h-[75vh] bg-black rounded-2xl overflow-hidden">
+          <button
+            onClick={onClose}
+            aria-label="Close image preview"
+            className="absolute top-3 right-3 z-20 h-10 w-10 rounded-full bg-black/70 hover:bg-black text-white/90 hover:text-white flex items-center justify-center transition-colors border border-white/15"
+          >
+            <svg className="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+          </button>
+
           {isPdfUrl(currentUrl) ? (
             <div className="w-full h-full flex flex-col items-center justify-center gap-4 text-white">
               <svg className="h-16 w-16 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>

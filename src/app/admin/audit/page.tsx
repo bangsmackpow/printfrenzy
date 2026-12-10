@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { logClient } from '@/utils/clientLogger';
+import { formatLocalDateTime } from '@/utils/dateUtils';
 
 interface AuditLog {
   id: number;
@@ -19,6 +20,7 @@ interface AuditLog {
 
 const ACTION_TYPE_CONFIG: Record<string, { label: string; color: string; bgColor: string; borderColor: string }> = {
   STATUS_CHANGE: { label: 'Status Change', color: 'text-blue-700 dark:text-blue-300', bgColor: 'bg-blue-50 dark:bg-blue-950/50', borderColor: 'border-blue-100 dark:border-blue-800' },
+  ORDER_CREATE: { label: 'Order Created', color: 'text-emerald-700 dark:text-emerald-300', bgColor: 'bg-emerald-50 dark:bg-emerald-950/50', borderColor: 'border-emerald-100 dark:border-emerald-800' },
   ORDER_UPDATE: { label: 'Order Edit', color: 'text-amber-700 dark:text-amber-300', bgColor: 'bg-amber-50 dark:bg-amber-950/50', borderColor: 'border-amber-100 dark:border-amber-800' },
   NOTES_UPDATE: { label: 'Notes Update', color: 'text-purple-700 dark:text-purple-300', bgColor: 'bg-purple-50 dark:bg-purple-950/50', borderColor: 'border-purple-100 dark:border-purple-800' },
   ORDER_DELETE: { label: 'Order Delete', color: 'text-red-700 dark:text-red-300', bgColor: 'bg-red-50 dark:bg-red-950/50', borderColor: 'border-red-100 dark:border-red-800' },
@@ -37,9 +39,11 @@ export default function AuditAdmin() {
   const [stats, setStats] = useState<{ date: string; count: number }[]>([]);
   const [filterActionType, setFilterActionType] = useState('');
   const [filterUser, setFilterUser] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   const fetchLogs = useCallback(async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
       const params = new URLSearchParams();
       if (filterActionType) params.set('action_type', filterActionType);
@@ -49,8 +53,11 @@ export default function AuditAdmin() {
       if (res.ok) {
         const data = await res.json();
         setLogs(data);
+      } else {
+        setErrorMsg('Failed to load audit logs.');
       }
     } catch (err) {
+      setErrorMsg('Network error loading audit logs.');
       logClient.error('admin_audit_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
     } finally {
       setLoading(false);
@@ -90,6 +97,18 @@ export default function AuditAdmin() {
     return () => { ignore = true; };
   }, []);
 
+  const updateActionFilter = (val: string) => {
+    setLoading(true);
+    setErrorMsg('');
+    setFilterActionType(val);
+  };
+
+  const updateUserFilter = (val: string) => {
+    setLoading(true);
+    setErrorMsg('');
+    setFilterUser(val);
+  };
+
   useEffect(() => {
     let ignore = false;
     (async () => {
@@ -99,10 +118,16 @@ export default function AuditAdmin() {
         if (filterUser) params.set('user_email', filterUser);
         params.set('limit', '100');
         const res = await fetch(`/api/admin/audit?${params.toString()}`);
-        if (!ignore && res.ok) {
-          setLogs(await res.json());
+        if (!ignore) {
+          if (res.ok) {
+            setLogs(await res.json());
+            setErrorMsg('');
+          } else {
+            setErrorMsg('Failed to load audit logs.');
+          }
         }
       } catch (err) {
+        if (!ignore) setErrorMsg('Network error loading audit logs.');
         logClient.error('admin_audit_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
       } finally {
         if (!ignore) setLoading(false);
@@ -112,6 +137,8 @@ export default function AuditAdmin() {
   }, [filterActionType, filterUser]);
 
   const clearFilters = () => {
+    setLoading(true);
+    setErrorMsg('');
     setFilterActionType('');
     setFilterUser('');
   };
@@ -142,28 +169,28 @@ export default function AuditAdmin() {
                 <h2 className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-[0.3em] mb-6">Quick Intelligence Reports</h2>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
                     <button 
-                        onClick={() => { setFilterActionType('ORDER_DELETE'); setFilterUser(''); }}
+                        onClick={() => { updateActionFilter('ORDER_DELETE'); updateUserFilter(''); }}
                         className={`p-4 rounded-2xl border-2 text-left transition-all ${filterActionType === 'ORDER_DELETE' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40' : 'border-slate-50 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 hover:border-slate-200 dark:hover:border-slate-700'}`}
                     >
                         <p className="text-[9px] font-black uppercase text-slate-400 mb-1">Investigation</p>
                         <p className="font-black text-slate-900 dark:text-slate-100 text-xs">Recent Deletions</p>
                     </button>
                     <button 
-                        onClick={() => { setFilterActionType('SHIPMENT_CREATED'); setFilterUser(''); }}
+                        onClick={() => { updateActionFilter('SHIPMENT_CREATED'); updateUserFilter(''); }}
                         className={`p-4 rounded-2xl border-2 text-left transition-all ${filterActionType === 'SHIPMENT_CREATED' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40' : 'border-slate-50 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 hover:border-slate-200 dark:hover:border-slate-700'}`}
                     >
                         <p className="text-[9px] font-black uppercase text-slate-400 mb-1">Logistics</p>
                         <p className="font-black text-slate-900 dark:text-slate-100 text-xs">Label Purchases</p>
                     </button>
                     <button 
-                        onClick={() => { setFilterActionType('SYSTEM_CLEAR'); setFilterUser(''); }}
+                        onClick={() => { updateActionFilter('SYSTEM_CLEAR'); updateUserFilter(''); }}
                         className={`p-4 rounded-2xl border-2 text-left transition-all ${filterActionType === 'SYSTEM_CLEAR' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40' : 'border-slate-50 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 hover:border-slate-200 dark:hover:border-slate-700'}`}
                     >
                         <p className="text-[9px] font-black uppercase text-slate-400 mb-1">Destructive</p>
                         <p className="font-black text-slate-900 dark:text-slate-100 text-xs">System Clears</p>
                     </button>
                     <button 
-                        onClick={() => { setFilterActionType('PRIORITY_CHANGE'); setFilterUser(''); }}
+                        onClick={() => { updateActionFilter('PRIORITY_CHANGE'); updateUserFilter(''); }}
                         className={`p-4 rounded-2xl border-2 text-left transition-all ${filterActionType === 'PRIORITY_CHANGE' ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/40' : 'border-slate-50 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 hover:border-slate-200 dark:hover:border-slate-700'}`}
                     >
                         <p className="text-[9px] font-black uppercase text-slate-400 mb-1">Triage</p>
@@ -208,7 +235,7 @@ export default function AuditAdmin() {
               <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Action Type</label>
               <select
                 value={filterActionType}
-                onChange={(e) => setFilterActionType(e.target.value)}
+                onChange={(e) => updateActionFilter(e.target.value)}
                 className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
               >
                 <option value="">All Actions</option>
@@ -221,7 +248,7 @@ export default function AuditAdmin() {
               <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">User</label>
               <select
                 value={filterUser}
-                onChange={(e) => setFilterUser(e.target.value)}
+                onChange={(e) => updateUserFilter(e.target.value)}
                 className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
               >
                 <option value="">All Users</option>
@@ -242,6 +269,12 @@ export default function AuditAdmin() {
         </div>
 
         <div className="bg-white dark:bg-slate-900 rounded-[2rem] shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-200 dark:border-slate-800 overflow-hidden">
+          {errorMsg && (
+            <div className="px-8 py-4 bg-red-50 dark:bg-red-950/40 border-b border-red-200 dark:border-red-800 text-xs font-black uppercase text-red-700 dark:text-red-300 flex items-center justify-between">
+              <span>{errorMsg}</span>
+              <button onClick={() => void fetchLogs()} className="underline">Retry</button>
+            </div>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full text-left">
               <thead>
@@ -263,7 +296,7 @@ export default function AuditAdmin() {
                     if (details) {
                       if (log.action_type === 'STATUS_CHANGE') {
                         detailsText = `${details.from} → ${details.to}`;
-                      } else if (log.action_type === 'ORDER_UPDATE') {
+                      } else if (log.action_type === 'ORDER_CREATE' || log.action_type === 'ORDER_UPDATE') {
                         detailsText = details.product_name || 'Details changed';
                         detailsExtra = details.customer_name;
                       } else if (log.action_type === 'NOTES_UPDATE') {
@@ -285,11 +318,15 @@ export default function AuditAdmin() {
                       } else if (log.action_type === 'PRIORITY_CHANGE') {
                         detailsText = `${details.is_priority ? 'Set' : 'Cleared'}${details.scope ? ` \u00b7 ${details.scope === 'batch' ? 'whole batch' : 'single item'}` : ''}`;
                       } else if (log.action_type === 'USER_CREATE') {
-                        detailsText = `Created ${details.email || 'user'}${details.role ? ` (${details.role})` : ''}`;
+                        detailsText = `Created ${details.new_user_email || details.email || 'user'}${details.role ? ` (${details.role})` : ''}`;
                       } else if (log.action_type === 'USER_UPDATE') {
-                        detailsText = details.email || details.target_email || log.action || 'Account updated';
+                        if (details.from && details.to) {
+                          detailsText = `${details.from} → ${details.to}`;
+                        } else {
+                          detailsText = details.target_email || details.email || log.action || 'Account updated';
+                        }
                       } else if (log.action_type === 'USER_DELETE') {
-                        detailsText = `Removed ${details.email || details.target_email || log.action || 'user'}`;
+                        detailsText = `Removed ${details.deleted_email || details.email || details.target_email || log.action || 'user'}`;
                       } else {
                         detailsText = log.action;
                       }
@@ -303,9 +340,9 @@ export default function AuditAdmin() {
                   return (
                     <tr key={log.id} className="group hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="px-8 py-6 font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {new Date(log.timestamp).toLocaleString(undefined, {
+                        {formatLocalDateTime(log.timestamp, {
                           month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-                        })}
+                        }, undefined)}
                       </td>
                       <td className="px-8 py-6">
                         <div className="font-bold text-slate-800 dark:text-slate-200">{log.user_email}</div>

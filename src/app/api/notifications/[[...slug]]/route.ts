@@ -4,8 +4,10 @@ import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 import { getDB } from "@/utils/cloudflare";
+import { parseJsonBody, verifySameOrigin } from "@/utils/csrf";
 
 const VALID_STAGES = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'];
+const MAX_READ_IDS = 500;
 
 const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
   sharedSanitizeError(e, 'Notification API error', { route: '/api/notifications', ...context });
@@ -24,20 +26,17 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = await getDB();
   const email = user.email;
 
-  if (slug?.[0] === 'subscribe') {
-    try {
+  try {
+    const db = await getDB();
+
+    if (slug?.[0] === 'subscribe') {
       const results = await db.prepare("SELECT stage FROM notification_subscriptions WHERE user_email = ?").bind(email).all();
       return NextResponse.json(results.results);
-    } catch (e: unknown) {
-      return sanitizeError(e, { userEmail: email, slug });
     }
-  }
 
-  if (slug?.[0] === 'poll') {
-    try {
+    if (slug?.[0] === 'poll') {
       const { searchParams } = new URL(req.url);
       const since = searchParams.get('since');
       const afterIdRaw = searchParams.get('after_id');
@@ -57,29 +56,37 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
         }
       }
 
-      query += " ORDER BY timestamp DESC, id DESC LIMIT 50";
+      query += " ORDER BY id ASC LIMIT 50";
 
       const results = await db.prepare(query).bind(...bindParams).all();
       return NextResponse.json(results.results);
-    } catch (e: unknown) {
-      return sanitizeError(e, { userEmail: email, slug });
     }
-  }
 
-  return NextResponse.json({ error: "Not Found" }, { status: 404 });
+    return NextResponse.json({ error: "Not Found" }, { status: 404 });
+  } catch (e: unknown) {
+    return sanitizeError(e, { userEmail: email, slug });
+  }
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
+  if (!verifySameOrigin(req)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   const { slug } = await params;
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = await getDB();
   const email = user.email;
 
-  if (slug?.[0] === 'subscribe') {
-    try {
-      const { stage, subscribe } = await req.json();
+  try {
+    const db = await getDB();
+
+    if (slug?.[0] === 'subscribe') {
+      const parsed = await parseJsonBody<{ stage?: unknown; subscribe?: unknown }>(req);
+      if (!parsed.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      const stage = typeof parsed.data?.stage === 'string' ? parsed.data.stage : '';
+      const subscribe = Boolean(parsed.data?.subscribe);
       if (!stage || !VALID_STAGES.includes(stage)) return NextResponse.json({ error: "Invalid stage" }, { status: 400 });
 
       if (subscribe) {
@@ -101,15 +108,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       }
 
       return NextResponse.json({ success: true });
-    } catch (e: unknown) {
-      return sanitizeError(e, { userEmail: email, slug });
     }
-  }
 
-  if (slug?.[0] === 'read') {
-    try {
-      const body = await req.json();
-      const ids = body?.ids;
+    if (slug?.[0] === 'read') {
+      const parsed = await parseJsonBody<{ ids?: unknown }>(req);
+      if (!parsed.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      const ids = parsed.data?.ids;
 
       if (ids === undefined) {
         await db.prepare("UPDATE notifications SET read = 1 WHERE user_email = ? AND read = 0")
@@ -119,22 +123,26 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
           userEmail: email,
         });
       } else {
-        // Coerce to positive integers and chunk IN(...) under D1's ~100 bind-parameter cap.
         const numericIds = Array.isArray(ids)
           ? Array.from(new Set(ids.map((n: unknown) => Number(n)).filter((n: number) => Number.isInteger(n) && n > 0)))
+              .slice(0, MAX_READ_IDS)
           : [];
 
         if (numericIds.length === 0) {
           return NextResponse.json({ success: true, updated: 0 });
         }
 
-        const CHUNK = 50; // id params + the user_email param stay under the bind limit
+        const CHUNK = 50; // id params + user_email param stay under D1's 100-bind limit
+        const updateStatements: D1PreparedStatement[] = [];
         for (let i = 0; i < numericIds.length; i += CHUNK) {
           const chunk = numericIds.slice(i, i + CHUNK);
           const placeholders = chunk.map(() => '?').join(',');
-          await db.prepare(`UPDATE notifications SET read = 1 WHERE id IN (${placeholders}) AND user_email = ?`)
-            .bind(...chunk, email).run();
+          updateStatements.push(
+            db.prepare(`UPDATE notifications SET read = 1 WHERE id IN (${placeholders}) AND user_email = ?`)
+              .bind(...chunk, email)
+          );
         }
+        await db.batch(updateStatements);
         await log.info("notifications_marked_read", {
           traceId: generateTraceId(),
           userEmail: email,
@@ -143,14 +151,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       }
 
       if (Math.random() < 0.05) {
-        await db.prepare("DELETE FROM notifications WHERE read = 1 AND timestamp < datetime('now', '-30 days')").run();
+        try {
+          await db.batch([
+            db.prepare("DELETE FROM notifications WHERE read = 1 AND timestamp < datetime('now', '-30 days')"),
+            db.prepare("DELETE FROM notifications WHERE read = 0 AND timestamp < datetime('now', '-90 days')"),
+          ]);
+        } catch {
+          // best-effort prune
+        }
       }
 
       return NextResponse.json({ success: true });
-    } catch (e: unknown) {
-      return sanitizeError(e, { userEmail: email, slug });
     }
-  }
 
-  return NextResponse.json({ error: "Not Found" }, { status: 404 });
+    return NextResponse.json({ error: "Not Found" }, { status: 404 });
+  } catch (e: unknown) {
+    return sanitizeError(e, { userEmail: email, slug });
+  }
 }

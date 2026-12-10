@@ -19,18 +19,32 @@ function subscribeTheme(listener: () => void): () => void {
   const onStorage = (e: StorageEvent) => {
     if (e.key === 'theme') listener();
   };
+  const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
+  const onMediaChange = () => listener();
   window.addEventListener('storage', onStorage);
+  mql?.addEventListener('change', onMediaChange);
   return () => {
     listeners.delete(listener);
     window.removeEventListener('storage', onStorage);
+    mql?.removeEventListener('change', onMediaChange);
   };
 }
 
 function getThemeSnapshot(): Theme {
   if (typeof window === 'undefined') return 'light';
-  const saved = localStorage.getItem('theme');
-  if (saved === 'dark' || saved === 'light') return saved;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  try {
+    const saved = localStorage.getItem('theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch {
+    // Ignore SecurityError when storage is blocked
+  }
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
 }
 
 function getServerSnapshot(): Theme {
@@ -39,7 +53,11 @@ function getServerSnapshot(): Theme {
 
 function writeTheme(next: Theme) {
   if (typeof window !== 'undefined') {
-    localStorage.setItem('theme', next);
+    try {
+      localStorage.setItem('theme', next);
+    } catch {
+      // Ignore storage errors
+    }
   }
   listeners.forEach((l) => l());
 }

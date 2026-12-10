@@ -3,16 +3,17 @@ import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { getDB } from "@/utils/cloudflare";
+import { isRateLimited } from "@/utils/rateLimiter";
+import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 
 const MAX_QUERY_LENGTH = 100;
 const MAX_TOKENS = 8;
 
-// Escape a raw user term for use inside a quoted FTS5 phrase and return a
-// prefix-match token. Double quotes are escaped by doubling; other FTS5
-// operators are neutralized by wrapping the whole token in quotes.
+// Escape a raw user term for use inside a quoted FTS5 phrase. Only append the
+// prefix wildcard (*) when the term is >=3 chars to avoid scanning huge posting lists.
 function ftsToken(term: string): string {
   const escaped = term.replace(/"/g, '""');
-  return `"${escaped}"*`;
+  return term.length >= 3 ? `"${escaped}"*` : `"${escaped}"`;
 }
 
 export async function GET(req: NextRequest) {
@@ -23,18 +24,26 @@ export async function GET(req: NextRequest) {
   const q = searchParams.get('q');
   if (!q || q.trim().length < 2) return NextResponse.json([]);
 
-  const db = await getDB();
   const raw = q.trim().slice(0, MAX_QUERY_LENGTH);
-  const tokens = raw
-    .split(/\s+/)
-    .filter((t) => /[a-z0-9]/i.test(t))
-    .slice(0, MAX_TOKENS)
-    .map(ftsToken);
-
-  if (tokens.length === 0) return NextResponse.json([]);
-  const matchQuery = tokens.join(' AND ');
 
   try {
+    const db = await getDB();
+    if (db) {
+      const limited = await isRateLimited(db, req, "search", 60, 60, false, `user:${user.id}`);
+      if (limited) {
+        return NextResponse.json({ error: "Too many search requests" }, { status: 429 });
+      }
+    }
+
+    const tokens = raw
+      .split(/\s+/)
+      .filter((t) => /[a-z0-9]/i.test(t))
+      .slice(0, MAX_TOKENS)
+      .map(ftsToken);
+
+    if (tokens.length === 0) return NextResponse.json([]);
+    const matchQuery = tokens.join(' AND ');
+
     const results = await db.prepare(
       `SELECT o.id, o.order_number, o.customer_name, o.product_name, o.variant, o.notes, o.print_name, o.status, o.quantity, o.image_url, o.created_at
        FROM orders_fts f
@@ -54,12 +63,6 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(results.results);
   } catch (e: unknown) {
-    await log.error("search_failed", {
-      traceId: generateTraceId(),
-      userEmail: user.email,
-      query: raw,
-      error: e instanceof Error ? e.message : 'Unknown',
-    });
-    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
+    return sharedSanitizeError(e, 'Search error', { route: '/api/search', userEmail: user.email, query: raw });
   }
 }

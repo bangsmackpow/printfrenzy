@@ -14,6 +14,9 @@ interface User {
 
 export default function AdminUsersPage() {
   const { data: session, status } = useSession();
+  const currentUserRole = (session?.user as { role?: string })?.role;
+  const currentUserEmail = session?.user?.email || '';
+  const isAdmin = currentUserRole === 'ADMIN';
   const router = useRouter();
   const [users, setUsers] = useState<User[]>([]);
   const [email, setEmail] = useState('');
@@ -50,11 +53,11 @@ export default function AdminUsersPage() {
       router.push('/login');
       return;
     }
-    if (session && (session.user as { role?: string })?.role !== 'ADMIN' && (session.user as { role?: string })?.role !== 'MANAGER') {
+    if (currentUserRole && currentUserRole !== 'ADMIN' && currentUserRole !== 'MANAGER') {
       router.push('/dashboard');
       return;
     }
-    if (!session) return;
+    if (!currentUserEmail) return;
 
     let ignore = false;
     (async () => {
@@ -76,7 +79,7 @@ export default function AdminUsersPage() {
       }
     })();
     return () => { ignore = true; };
-  }, [session, status, router]);
+  }, [currentUserEmail, currentUserRole, status, router]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -199,12 +202,13 @@ export default function AdminUsersPage() {
           </div>
         )}
 
+        {isAdmin ? (
         <form onSubmit={handleCreate} className="bg-white dark:bg-slate-900 p-8 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm mb-12">
           <h2 className="text-sm font-black uppercase tracking-widest text-slate-400 mb-6">Create New Staff Account</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <input type="email" placeholder="Email Address" value={email} onChange={e => setEmail(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none focus:ring-2 focus:ring-blue-500" required />
-            <input type="password" placeholder="Initial Password" value={password} onChange={e => setPassword(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none focus:ring-2 focus:ring-blue-500" required />
-            <select value={role} onChange={e => setRole(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none">
+            <input type="email" aria-label="Email Address" placeholder="Email Address" value={email} onChange={e => setEmail(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none focus:ring-2 focus:ring-blue-500" required />
+            <input type="password" aria-label="Initial Password" minLength={8} maxLength={128} placeholder="Initial Password (min 8 chars)" value={password} onChange={e => setPassword(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none focus:ring-2 focus:ring-blue-500" required />
+            <select aria-label="Role" value={role} onChange={e => setRole(e.target.value)} className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 p-4 rounded-2xl font-bold outline-none">
               <option value="USER">Standard User</option>
               <option value="MANAGER">Manager</option>
               <option value="ADMIN">Administrator</option>
@@ -214,6 +218,11 @@ export default function AdminUsersPage() {
             {submittingId === 'create' ? 'Creating Account...' : 'Create Account'}
           </button>
         </form>
+        ) : (
+          <div className="mb-8 p-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300">
+            Read-only view: only Administrators can create, edit, reset passwords for, or remove staff accounts.
+          </div>
+        )}
 
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
           <table className="w-full text-left">
@@ -252,12 +261,14 @@ export default function AdminUsersPage() {
                       <div className="mt-2 flex items-center gap-2">
                         <input
                           type="password"
+                          minLength={8}
+                          maxLength={128}
                           placeholder="New password (min 8 chars)"
                           value={resetPassValue}
                           onChange={(e) => setResetPassValue(e.target.value)}
                           className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                         />
-                        <button type="button" disabled={isBusy || !resetPassValue.trim()} onClick={() => handleResetPassword(u.id)} className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-[10px] font-black uppercase disabled:opacity-50">Set</button>
+                        <button type="button" disabled={isBusy || resetPassValue.length < 8} onClick={() => handleResetPassword(u.id)} className="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-[10px] font-black uppercase disabled:opacity-50">Set</button>
                         <button type="button" onClick={() => { setResetUserId(null); setResetPassValue(''); }} className="px-2 py-1.5 text-slate-400 text-[10px] font-black uppercase">Cancel</button>
                       </div>
                     )}
@@ -272,6 +283,7 @@ export default function AdminUsersPage() {
                     </span>
                   </td>
                   <td className="p-6">
+                    {isAdmin ? (
                     <div className="flex flex-wrap gap-3 items-center">
                       <button
                         type="button"
@@ -287,21 +299,26 @@ export default function AdminUsersPage() {
                       >
                         Reset Password
                       </button>
-                      {isConfirmingDelete ? (
-                        <span className="flex items-center gap-2">
-                          <button type="button" disabled={isBusy} onClick={() => handleDelete(u)} className="px-2.5 py-1 bg-red-600 text-white rounded-lg text-[10px] font-black uppercase tracking-widest">Confirm</button>
-                          <button type="button" onClick={() => setConfirmDeleteId(null)} className="text-[10px] font-black uppercase text-slate-400">Cancel</button>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => { setConfirmDeleteId(u.id); setEditingUserId(null); setResetUserId(null); }}
-                          className="text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-600 transition-colors"
-                        >
-                          Remove
-                        </button>
+                      {u.email.toLowerCase() !== currentUserEmail.toLowerCase() && (
+                        isConfirmingDelete ? (
+                          <span className="flex items-center gap-2">
+                            <button type="button" disabled={isBusy} onClick={() => handleDelete(u)} className="px-2.5 py-1 bg-red-600 text-white rounded-lg text-[10px] font-black uppercase tracking-widest">Confirm</button>
+                            <button type="button" onClick={() => setConfirmDeleteId(null)} className="text-[10px] font-black uppercase text-slate-400">Cancel</button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => { setConfirmDeleteId(u.id); setEditingUserId(null); setResetUserId(null); }}
+                            className="text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-600 transition-colors"
+                          >
+                            Remove
+                          </button>
+                        )
                       )}
                     </div>
+                    ) : (
+                      <span className="text-[10px] font-bold uppercase text-slate-400">Admin only</span>
+                    )}
                   </td>
                 </tr>
                 );

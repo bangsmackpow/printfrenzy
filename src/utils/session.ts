@@ -7,13 +7,10 @@ export type CurrentUser = { id: string; email: string; role: string };
 /**
  * Resolves the NextAuth session AND re-validates the user against D1 on every call.
  *
- * The JWT is treated as a hint only: its embedded role/email can go stale when an
- * admin deletes or demotes a user (see the pure JWT strategy in src/auth.ts), so we
- * read the live row here. Returns null when there is no session OR the account no
- * longer exists (deleted / email changed), which callers map to 401/403 — giving
- * immediate revocation instead of waiting for the token to expire.
- *
- * Cost: one indexed lookup on users.email (UNIQUE) per authed request.
+ * The JWT is treated as a hint only: its embedded role/email/tokenVersion can go stale
+ * when an admin deletes, demotes, or resets a user's password, so we read the live row
+ * here. Returns null when there is no session, the account no longer exists, or
+ * tokenVersion no longer matches — giving immediate revocation.
  */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
   const session = await auth();
@@ -24,12 +21,17 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   if (!db) return null;
 
   try {
-    const row = await db
-      .prepare("SELECT id, email, role FROM users WHERE LOWER(email) = LOWER(?)")
+    const row = (await db
+      .prepare("SELECT id, email, role, token_version FROM users WHERE LOWER(email) = LOWER(?)")
       .bind(sessionEmail)
-      .first() as { id: string; email: string; role: string } | null;
+      .first()) as { id: string; email: string; role: string; token_version?: number } | null;
 
     if (!row) return null; // deleted or email-changed → revoke
+
+    const sessionVersion = session.user.tokenVersion ?? 1;
+    const dbVersion = Number(row.token_version ?? 1);
+    if (sessionVersion !== dbVersion) return null; // password changed/reset → revoke
+
     return { id: row.id, email: row.email, role: row.role }; // live role, not the JWT's
   } catch (e: unknown) {
     // Fail closed: if we can't confirm the account, treat as unauthenticated.

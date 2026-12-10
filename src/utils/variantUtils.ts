@@ -75,6 +75,14 @@ export function parseVariantMeta(variant?: string | null): ParsedVariantMeta {
   return { color, size, rest: remaining.join(', ') };
 }
 
+const SORTED_COLOR_ENTRIES = Object.entries(COLOR_HEX_MAP).sort(
+  ([a], [b]) => b.length - a.length
+);
+
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export function resolveColorSwatches(colorName: string): string[] {
   const segments = colorName
     .split('/')
@@ -87,8 +95,11 @@ export function resolveColorSwatches(colorName: string): string[] {
       hexes.push(COLOR_HEX_MAP[seg]);
       continue;
     }
-    // Fallback: partial keyword match (e.g., "Heather Slate Grey" -> grey)
-    const found = Object.entries(COLOR_HEX_MAP).find(([key]) => seg.includes(key));
+    // Longest-key-first with word boundaries prevents "blue" matching before "light blue"
+    // or "tan" matching inside "Titanium" / "Standard".
+    const found = SORTED_COLOR_ENTRIES.find(([key]) =>
+      new RegExp(`\\b${escapeRegex(key)}\\b`, 'i').test(seg)
+    );
     if (found) {
       hexes.push(found[1]);
     }

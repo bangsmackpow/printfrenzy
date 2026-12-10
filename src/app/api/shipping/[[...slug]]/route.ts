@@ -4,6 +4,7 @@ import { log } from "@/utils/logger";
 import { isRateLimited } from "@/utils/rateLimiter";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 import { getDB } from "@/utils/cloudflare";
+import { parseJsonBody, verifySameOrigin } from "@/utils/csrf";
 
 interface ShippoMessage {
   text?: string;
@@ -39,15 +40,23 @@ interface ShippoTransactionResponse {
 const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
   sharedSanitizeError(e, 'Shipping API failure', { route: '/api/shipping', ...context });
 
+function isUniqueConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(msg);
+}
+
 // Atomic claim to serialize concurrent label purchases for the same order.
-// A UUID lock_token guarantees only the lock owner releases its own lock.
-async function tryClaimShipmentLock(db: D1Database, order: string, customer: string): Promise<string | null> {
+// Returns token on claim, 'LOCKED' on active contention, or throws on D1 outages.
+async function tryClaimShipmentLock(db: D1Database, order: string, customer: string): Promise<string | 'LOCKED'> {
   const token = crypto.randomUUID();
   const insert = "INSERT INTO shipment_locks (order_number, customer_name, lock_token) VALUES (?, ?, ?)";
   try {
     await db.prepare(insert).bind(order, customer, token).run();
     return token;
-  } catch {
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) {
+      throw err;
+    }
     try {
       await db
         .prepare("DELETE FROM shipment_locks WHERE order_number = ? AND customer_name = ? AND created_at < datetime('now', '-90 seconds')")
@@ -55,8 +64,11 @@ async function tryClaimShipmentLock(db: D1Database, order: string, customer: str
         .run();
       await db.prepare(insert).bind(order, customer, token).run();
       return token;
-    } catch {
-      return null;
+    } catch (retryErr) {
+      if (!isUniqueConstraintError(retryErr)) {
+        throw retryErr;
+      }
+      return 'LOCKED';
     }
   }
 }
@@ -76,20 +88,28 @@ function normAddr(v: unknown): string {
   return typeof v === 'string' ? v.trim().toLowerCase() : '';
 }
 
+function parseDimension(v: unknown, fallback: string): string | null {
+  if (v === undefined || v === null || v === '') return fallback;
+  const num = typeof v === 'number' ? v : Number(String(v).trim());
+  if (!Number.isFinite(num) || num < 0.1 || num > 2000) return null;
+  return String(num);
+}
+
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(req.url);
-  const db = await getDB();
 
-  if (slug?.[0] === 'status') {
-    const orderNumber = searchParams.get('order_number');
-    const customerName = searchParams.get('customer_name');
-    if (!orderNumber) return NextResponse.json({ error: "Missing order_number" }, { status: 400 });
+  try {
+    const db = await getDB();
 
-    try {
+    if (slug?.[0] === 'status') {
+      const orderNumber = searchParams.get('order_number');
+      const customerName = searchParams.get('customer_name');
+      if (!orderNumber) return NextResponse.json({ error: "Missing order_number" }, { status: 400 });
+
       if (customerName) {
         const shipment = await db.prepare("SELECT tracking_number, label_url FROM shipments WHERE order_number = ? AND customer_name = ? ORDER BY created_at DESC LIMIT 1")
           .bind(orderNumber, customerName).first();
@@ -110,41 +130,64 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
         }
       }
       return NextResponse.json({ shipmentsByCustomer });
-    } catch (e: unknown) {
-      return sanitizeError(e, { user: user.email, orderNumber, customerName });
     }
-  }
 
-  try {
     const results = await db.prepare("SELECT * FROM shipments ORDER BY created_at DESC LIMIT 100").all();
     return NextResponse.json(results.results);
-  } catch (e: unknown) { return sanitizeError(e, { user: user.email }); }
+  } catch (e: unknown) {
+    return sanitizeError(e, { userEmail: user.email, slug });
+  }
 }
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
+  if (!verifySameOrigin(req)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   const { slug } = await params;
-  const db = await getDB();
 
   // H5: purchasing a label spends real money — require a live account, not a stale JWT.
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const userEmail = user.email;
 
-  if (slug?.[0] === 'rates') {
-    if (db) {
-      const limited = await isRateLimited(db, req, "fetch_rates", 10, 60); // 10 rate fetches per 60s
-      if (limited) {
-        return NextResponse.json({ error: "Too many rate requests. Please wait a minute." }, { status: 429 });
-      }
-    }
-    const SHIPPO_API_KEY = process.env.SHIPPO_API_KEY;
-    if (!SHIPPO_API_KEY) {
-      await log.error("Shippo API Key missing", { user: userEmail });
-      return NextResponse.json({ error: "Configuration error" }, { status: 500 });
-    }
+  try {
+    const db = await getDB();
 
-    try {
-      const body = await req.json();
+    if (slug?.[0] === 'rates') {
+      if (db) {
+        const limited = await isRateLimited(db, req, "fetch_rates", 10, 60, false, `user:${user.id}`);
+        if (limited) {
+          return NextResponse.json({ error: "Too many rate requests. Please wait a minute." }, { status: 429 });
+        }
+      }
+      const SHIPPO_API_KEY = process.env.SHIPPO_API_KEY;
+      if (!SHIPPO_API_KEY) {
+        await log.error("Shippo API Key missing", { userEmail });
+        return NextResponse.json({ error: "Configuration error" }, { status: 500 });
+      }
+
+      const senderJson = process.env.SHIPPO_SENDER_ADDRESS_JSON;
+      if (!senderJson) {
+        await log.error("SHIPPO_SENDER_ADDRESS_JSON missing", { userEmail });
+        return NextResponse.json({ error: "Shipping sender address not configured" }, { status: 500 });
+      }
+
+      let senderAddress: Record<string, string>;
+      try {
+        senderAddress = JSON.parse(senderJson) as Record<string, string>;
+      } catch (parseErr) {
+        await log.error("Invalid SHIPPO_SENDER_ADDRESS_JSON", {
+          userEmail,
+          error: parseErr instanceof Error ? parseErr.message : String(parseErr),
+        });
+        return NextResponse.json({ error: "Shipping configuration error" }, { status: 500 });
+      }
+
+      const parsed = await parseJsonBody<Record<string, unknown>>(req);
+      if (!parsed.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      const body = parsed.data;
+
       const customer_name = typeof body?.customer_name === 'string' ? body.customer_name.trim() : '';
       const street = typeof body?.street === 'string' ? body.street.trim() : '';
       const city = typeof body?.city === 'string' ? body.city.trim() : '';
@@ -155,37 +198,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
         return NextResponse.json({ error: "Street, city, state, and ZIP are required" }, { status: 400 });
       }
 
-      const finalWeight = body?.weight || "7";
-      const finalLength = body?.length || "12";
-      const finalWidth = body?.width || "11";
-      const finalHeight = body?.height || "2";
-
-      await log.info("Fetching shipping rates", { user: userEmail, customer: customer_name, zip });
-
-      let senderAddress: Record<string, string> = {
-        name: "Print Frenzy",
-        street1: "123 Main St",
-        city: "Creston",
-        state: "IA",
-        zip: "50801",
-        country: "US",
-        email: "curtis@printfrenzy.dev",
-        phone: "6415551234",
-      };
-      if (process.env.SHIPPO_SENDER_ADDRESS_JSON) {
-        try {
-          senderAddress = JSON.parse(process.env.SHIPPO_SENDER_ADDRESS_JSON) as Record<string, string>;
-        } catch (parseErr) {
-          await log.error("Invalid SHIPPO_SENDER_ADDRESS_JSON", {
-            user: userEmail,
-            error: parseErr instanceof Error ? parseErr.message : String(parseErr),
-          });
-          return NextResponse.json({ error: "Shipping configuration error" }, { status: 500 });
-        }
+      const finalWeight = parseDimension(body?.weight, "7");
+      const finalLength = parseDimension(body?.length, "12");
+      const finalWidth = parseDimension(body?.width, "11");
+      const finalHeight = parseDimension(body?.height, "2");
+      if (!finalWeight || !finalLength || !finalWidth || !finalHeight) {
+        return NextResponse.json({ error: "Parcel weight and dimensions must be valid positive numbers" }, { status: 400 });
       }
 
-      if (!senderAddress.email) senderAddress.email = "curtis@printfrenzy.dev";
-      if (!senderAddress.phone) senderAddress.phone = "6415551234";
+      await log.info("Fetching shipping rates", { userEmail, customer: customer_name, zip });
 
       // ADDRESS VALIDATION via Shippo before creating shipment
       const validationWarnings: string[] = [];
@@ -199,6 +220,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
         const validateRes = await fetch('https://api.goshippo.com/addresses/', {
           method: 'POST',
           headers: { 'Authorization': `ShippoToken ${SHIPPO_API_KEY}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(15_000),
           body: JSON.stringify({
             name: customer_name || "Customer",
             street1: street,
@@ -217,7 +239,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
           if (testResult) {
             if (testResult.is_valid === false) {
               const messages = (validated.messages || []).map((m) => m.text || m.source || JSON.stringify(m)).join('; ');
-              await log.warn("Address validation failed", { user: userEmail, address: { street, city, state, zip }, messages });
+              await log.warn("Address validation failed", { userEmail, address: { street, city, state, zip }, messages });
               return NextResponse.json({
                 error: "Invalid address",
                 details: messages || "The address could not be validated by USPS. Please check and try again."
@@ -257,7 +279,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       } catch (valErr) {
         await log.warn("Address validation skipped (non-critical)", {
           error: valErr instanceof Error ? valErr.message : 'Unknown',
-          user: userEmail
+          userEmail
         });
       }
 
@@ -274,6 +296,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       const sRes = await fetch('https://api.goshippo.com/shipments/', {
         method: 'POST',
         headers: { 'Authorization': `ShippoToken ${SHIPPO_API_KEY}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           address_from: senderAddress,
           address_to: toAddress,
@@ -285,107 +308,120 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
 
       if (!sRes.ok) {
         const errBody = await sRes.text().catch(() => '');
-        await log.error("Shippo rates request failed", { status: sRes.status, response: errBody.slice(0, 500), user: userEmail });
+        await log.error("Shippo rates request failed", { status: sRes.status, response: errBody.slice(0, 500), userEmail });
         return NextResponse.json({ error: "Failed to fetch rates from carrier" }, { status: 502 });
       }
 
       const shipment = await sRes.json() as ShippoShipmentResponse;
       const allRates = shipment.rates || [];
-      await log.info("Shipping rates retrieved", { user: userEmail, count: allRates.length });
+      await log.info("Shipping rates retrieved", { userEmail, count: allRates.length });
 
       return NextResponse.json({
         rates: allRates,
         validation_warnings: validationWarnings,
         corrected_address: correctedAddress
       });
-    } catch (e: unknown) { return sanitizeError(e, { user: userEmail }); }
-  }
-
-  if (slug?.[0] === 'purchase') {
-    if (db) {
-      const limited = await isRateLimited(db, req, "purchase_label", 5, 60, true); // 5 label purchases per 60s, fail-closed
-      if (limited) {
-        return NextResponse.json({ error: "Too many label purchase attempts. Please wait a minute." }, { status: 429 });
-      }
     }
-    const SHIPPO_API_KEY = process.env.SHIPPO_API_KEY;
-    if (!SHIPPO_API_KEY) return NextResponse.json({ error: "Configuration error" }, { status: 500 });
 
-    try {
-      const body = await req.json();
-      const rate_id = typeof body?.rate_id === 'string' ? body.rate_id.trim() : '';
-      if (!rate_id) {
-        return NextResponse.json({ error: "Missing shipping rate ID" }, { status: 400 });
+    if (slug?.[0] === 'purchase') {
+      if (db) {
+        const limited = await isRateLimited(db, req, "purchase_label", 5, 60, true, `user:${user.id}`);
+        if (limited) {
+          return NextResponse.json({ error: "Too many label purchase attempts. Please wait a minute." }, { status: 429 });
+        }
       }
+      const SHIPPO_API_KEY = process.env.SHIPPO_API_KEY;
+      if (!SHIPPO_API_KEY) return NextResponse.json({ error: "Configuration error" }, { status: 500 });
 
-      const finalOrderNumber = typeof body?.order_number === 'string' && body.order_number.trim() ? body.order_number.trim() : 'MANUAL';
-      const finalCustomerName = typeof body?.customer_name === 'string' && body.customer_name.trim() ? body.customer_name.trim() : 'UNKNOWN';
+      const parsed = await parseJsonBody<Record<string, unknown>>(req);
+      if (!parsed.ok) return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+      const body = parsed.data;
+
+      const rate_id = typeof body?.rate_id === 'string' ? body.rate_id.trim() : '';
+      const finalOrderNumber = typeof body?.order_number === 'string' ? body.order_number.trim() : '';
+      const finalCustomerName = typeof body?.customer_name === 'string' ? body.customer_name.trim() : '';
       const finalStreet = typeof body?.street === 'string' ? body.street.trim() : '';
       const finalCity = typeof body?.city === 'string' ? body.city.trim() : '';
       const finalState = typeof body?.state === 'string' ? body.state.trim() : '';
       const finalZip = typeof body?.zip === 'string' ? body.zip.trim() : '';
 
-      // PREVENT DUPLICATES: Check if a label was just created for this order in the last 2 minutes
-      try {
-        const recentLabel = await db.prepare("SELECT tracking_number, label_url FROM shipments WHERE order_number = ? AND customer_name = ? AND created_at > datetime('now', '-2 minutes') ORDER BY created_at DESC LIMIT 1")
-          .bind(finalOrderNumber, finalCustomerName).first() as { tracking_number: string; label_url: string } | null;
-
-        if (recentLabel) {
-          await log.info("Recovered recently created label to prevent duplicate charge", { user: userEmail, order: finalOrderNumber, tracking: recentLabel.tracking_number });
-          return NextResponse.json({ success: true, tracking_number: recentLabel.tracking_number, label_url: recentLabel.label_url, recovered: true });
-        }
-      } catch (e) {
-        await log.warn("Duplicate label check failed, proceeding anyway", { user: userEmail, order: finalOrderNumber, error: e instanceof Error ? e.message : String(e) });
+      if (!rate_id) {
+        return NextResponse.json({ error: "Missing shipping rate ID" }, { status: 400 });
+      }
+      if (!finalOrderNumber || !finalCustomerName) {
+        return NextResponse.json({ error: "order_number and customer_name are required" }, { status: 400 });
       }
 
-      // ATOMIC CLAIM: serialize concurrent purchases for this order so a double-submit
-      // cannot trigger two real-money charges.
+      // ATOMIC CLAIM: serialize concurrent purchases for this order before checking recentLabel
+      // so two requests cannot both miss recentLabel and trigger two real-money charges.
       const lockToken = await tryClaimShipmentLock(db, finalOrderNumber, finalCustomerName);
-      if (!lockToken) {
-        await log.warn("Concurrent label purchase in progress, rejecting", { user: userEmail, order: finalOrderNumber });
+      if (lockToken === 'LOCKED') {
+        await log.warn("Concurrent label purchase in progress, rejecting", { userEmail, orderNumber: finalOrderNumber });
         return NextResponse.json({ error: "A label purchase for this order is already in progress. Please wait a moment." }, { status: 409 });
       }
 
       try {
-        await log.info("Purchasing shipping label", { user: userEmail, order: finalOrderNumber, rate_id });
+        // Inside lock: check if a label was just created for this order in the last 2 minutes
+        const recentLabel = await db
+          .prepare("SELECT tracking_number, label_url FROM shipments WHERE order_number = ? AND customer_name = ? AND created_at > datetime('now', '-2 minutes') ORDER BY created_at DESC LIMIT 1")
+          .bind(finalOrderNumber, finalCustomerName)
+          .first() as { tracking_number: string; label_url: string } | null;
+
+        if (recentLabel) {
+          await log.info("Recovered recently created label to prevent duplicate charge", {
+            userEmail,
+            orderNumber: finalOrderNumber,
+            tracking: recentLabel.tracking_number,
+          });
+          return NextResponse.json({
+            success: true,
+            tracking_number: recentLabel.tracking_number,
+            label_url: recentLabel.label_url,
+            recovered: true,
+          });
+        }
+
+        await log.info("Purchasing shipping label", { userEmail, orderNumber: finalOrderNumber, rate_id });
 
         const tRes = await fetch('https://api.goshippo.com/transactions/', {
           method: 'POST',
           headers: { 'Authorization': `ShippoToken ${SHIPPO_API_KEY}`, 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(25_000),
           body: JSON.stringify({ rate: rate_id, label_file_type: "PDF", async: false })
         });
 
         if (!tRes.ok) {
           const errText = await tRes.text().catch(() => '');
-          await log.error("Shippo purchase HTTP error", { status: tRes.status, body: errText.slice(0, 500), user: userEmail, order: finalOrderNumber });
+          await log.error("Shippo purchase HTTP error", { status: tRes.status, body: errText.slice(0, 500), userEmail, orderNumber: finalOrderNumber });
           return NextResponse.json({ error: "Shipping carrier rejected the purchase request" }, { status: 502 });
         }
 
         const transaction = await tRes.json() as ShippoTransactionResponse;
 
         if (transaction.status !== 'SUCCESS' || !transaction.tracking_number || !transaction.label_url) {
-          await log.error("Shippo purchase failed", { transaction, user: userEmail, order: finalOrderNumber });
+          await log.error("Shippo purchase failed", { transaction, userEmail, orderNumber: finalOrderNumber });
           return NextResponse.json({ error: "Failed to purchase shipping label", details: { messages: transaction.messages || [] } }, { status: 400 });
         }
 
         // If we got here, Shippo has CHARGED the user. Return the label even if DB fails.
         try {
           const shipmentId = crypto.randomUUID();
-          await db.prepare("INSERT INTO shipments (id, order_number, customer_name, street, city, state, zip, tracking_number, label_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(shipmentId, finalOrderNumber, finalCustomerName, finalStreet, finalCity, finalState, finalZip, transaction.tracking_number, transaction.label_url).run();
+          await db.batch([
+            db.prepare("INSERT INTO shipments (id, order_number, customer_name, street, city, state, zip, tracking_number, label_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+              .bind(shipmentId, finalOrderNumber, finalCustomerName, finalStreet, finalCity, finalState, finalZip, transaction.tracking_number, transaction.label_url),
+            db.prepare("INSERT INTO audit_logs (order_id, order_number, user_email, action_type, action, details) VALUES (?, ?, ?, 'SHIPMENT_CREATED', 'Shipping label purchased', ?)")
+              .bind(null, finalOrderNumber, userEmail, JSON.stringify({
+                tracking_number: transaction.tracking_number,
+                destination: `${finalCustomerName}, ${finalStreet}, ${finalCity}, ${finalState} ${finalZip}`,
+                label_url: transaction.label_url
+              })),
+          ]);
 
-          await db.prepare("INSERT INTO audit_logs (order_id, order_number, user_email, action_type, action, details) VALUES (?, ?, ?, 'SHIPMENT_CREATED', 'Shipping label purchased', ?)")
-            .bind(null, finalOrderNumber, userEmail, JSON.stringify({
-              tracking_number: transaction.tracking_number,
-              destination: `${finalCustomerName}, ${finalStreet}, ${finalCity}, ${finalState} ${finalZip}`,
-              label_url: transaction.label_url
-            })).run();
-
-          await log.info("Label purchased and recorded successfully", { user: userEmail, order: finalOrderNumber, tracking: transaction.tracking_number });
+          await log.info("Label purchased and recorded successfully", { userEmail, orderNumber: finalOrderNumber, tracking: transaction.tracking_number });
         } catch (dbError) {
           await log.error("Post-purchase database recording failed", {
             error: dbError instanceof Error ? dbError.message : String(dbError),
-            order: finalOrderNumber,
+            orderNumber: finalOrderNumber,
             tracking: transaction.tracking_number,
             label: transaction.label_url
           });
@@ -395,9 +431,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
       } finally {
         await releaseShipmentLock(db, finalOrderNumber, finalCustomerName, lockToken);
       }
-    } catch (e: unknown) { return sanitizeError(e, { user: userEmail }); }
+    }
+
+    return NextResponse.json({ error: "Not Found" }, { status: 404 });
+  } catch (e: unknown) {
+    return sanitizeError(e, { userEmail, slug });
   }
-
-  return NextResponse.json({ error: "Not Found" }, { status: 404 });
 }
-

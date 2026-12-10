@@ -7,6 +7,7 @@ import { isPdfUrl } from '@/utils/variantUtils';
 import type { Order } from '@/app/dashboard/page';
 import { PriorityControl } from '@/components/PriorityControl';
 import { ColorVariantBadge } from '@/components/ColorVariantBadge';
+import { formatLocalDateTime } from '@/utils/dateUtils';
 
 interface ItemDetailModalProps {
   item: Order;
@@ -66,11 +67,16 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = (activeEl?.tagName || '').toUpperCase();
       if (e.key === 'Escape') {
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          activeEl?.blur();
+          return;
+        }
         onClose();
         return;
       }
-      const tag = (document.activeElement?.tagName || '').toUpperCase();
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (images.length === 0) return;
 
@@ -165,10 +171,11 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
   };
 
   const badgeClass = STATUS_COLORS[item.status] || 'bg-slate-100 text-slate-600 border-slate-200';
-  const createdDate = new Date(item.created_at).toLocaleString('en-US', {
+  const createdDate = formatLocalDateTime(item.created_at, {
     month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
   });
   const activeUrl = images.length > 0 ? images[Math.min(currentImage, images.length - 1)] : null;
+  const activeIsPdf = Boolean(activeUrl && isPdfUrl(activeUrl));
 
   return (
     <div
@@ -202,18 +209,18 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
         </div>
 
         {/* Body */}
-        <div className="grid grid-cols-1 md:grid-cols-2 flex-1 min-h-0">
+        <div className="grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-2 md:grid-rows-1 flex-1 min-h-0">
           {/* Image viewer */}
-          <div className="flex flex-col bg-slate-900 min-h-[40vh] md:min-h-0">
+          <div className="flex flex-col bg-slate-900 min-h-[36vh] md:min-h-0">
             <div
               className="relative flex-1 overflow-hidden touch-none"
-              style={{ cursor: activeUrl && !isPdfUrl(activeUrl) ? (scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in') : 'default' }}
-              onWheel={handleWheel}
-              onMouseDown={handleMouseDown}
-              onTouchStart={handleTouchStart}
-              onTouchMove={handleTouchMove}
-              onTouchEnd={handleTouchEnd}
-              onDoubleClick={() => (scale > 1 ? resetView() : zoomBy(2))}
+              style={{ cursor: activeUrl && !activeIsPdf ? (scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in') : 'default' }}
+              onWheel={activeIsPdf ? undefined : handleWheel}
+              onMouseDown={activeIsPdf ? undefined : handleMouseDown}
+              onTouchStart={activeIsPdf ? undefined : handleTouchStart}
+              onTouchMove={activeIsPdf ? undefined : handleTouchMove}
+              onTouchEnd={activeIsPdf ? undefined : handleTouchEnd}
+              onDoubleClick={activeIsPdf ? undefined : () => (scale > 1 ? resetView() : zoomBy(2))}
             >
               {activeUrl ? (
                 isPdfUrl(activeUrl) ? (
@@ -268,18 +275,22 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
                   ))}
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 tabular-nums mr-2">
-                    {Math.round(scale * 100)}%
-                  </span>
-                  <button onClick={() => zoomBy(1 / 1.4)} aria-label="Zoom out" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom out">
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" /></svg>
-                  </button>
-                  <button onClick={() => zoomBy(1.4)} aria-label="Zoom in" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom in">
-                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
-                  </button>
-                  <button onClick={resetView} className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[9px] font-black uppercase tracking-widest transition-colors" title="Reset zoom">
-                    Reset
-                  </button>
+                  {!activeIsPdf && (
+                    <>
+                      <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 tabular-nums mr-2">
+                        {Math.round(scale * 100)}%
+                      </span>
+                      <button onClick={() => zoomBy(1 / 1.4)} aria-label="Zoom out" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom out">
+                        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" /></svg>
+                      </button>
+                      <button onClick={() => zoomBy(1.4)} aria-label="Zoom in" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom in">
+                        <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
+                      </button>
+                      <button onClick={resetView} className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[9px] font-black uppercase tracking-widest transition-colors" title="Reset zoom">
+                        Reset
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

@@ -54,6 +54,20 @@ const KNOWN_SCALAR_KEYS = new Set([
 
 type WaitUntilFn = (promise: Promise<unknown>) => void;
 
+function getCfVersionId(): string | undefined {
+  try {
+    const g = globalThis as Record<PropertyKey, unknown>;
+    const ctxHolder = (
+      g[Symbol.for('__cloudflare-context__')] ||
+      g[Symbol.for('__cloudflare-request-context__')]
+    ) as { env?: { CF_VERSION_METADATA?: { id?: string } } } | undefined;
+    const id = ctxHolder?.env?.CF_VERSION_METADATA?.id;
+    return typeof id === 'string' && id.length > 0 ? id.slice(0, 8) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function getWaitUntil(): WaitUntilFn | null {
   try {
     const g = globalThis as Record<PropertyKey, unknown>;
@@ -129,9 +143,10 @@ function normalizeEvent(entry: LogEntry): Record<string, unknown> {
     }
   }
 
-  const branch = process.env.CF_PAGES_BRANCH;
+  const branch = process.env.WORKERS_CI_BRANCH || process.env.CF_PAGES_BRANCH;
   const env = process.env.ENVIRONMENT || (branch === 'master' ? 'production' : branch) || process.env.NODE_ENV || 'unknown';
-  const commit = process.env.CF_PAGES_COMMIT_SHA ? process.env.CF_PAGES_COMMIT_SHA.slice(0, 7) : undefined;
+  const rawCommit = process.env.WORKERS_CI_COMMIT_SHA || process.env.CF_PAGES_COMMIT_SHA;
+  const commit = getCfVersionId() || (rawCommit ? rawCommit.slice(0, 8) : undefined);
 
   // Protected system fields are placed last so caller data can never overwrite them.
   return {
@@ -161,6 +176,8 @@ async function sendEvents(dataset: string, token: string, payload: Record<string
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
       console.error('Axiom ingest failed:', res.status, errBody.slice(0, 300));
+    } else {
+      await res.body?.cancel().catch(() => {});
     }
   } catch (e) {
     // Logging must never break the request path.
