@@ -73,6 +73,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 33. **Accidental Delete Protection & Repo Hygiene**: Replaced stage-filtered `Delete Batch` trap with `DeleteConfirmModal` (`ADMIN`-only whole-batch delete showing all-stage breakdown + type-batch-name confirmation; always-visible `Remove Item` for `ADMIN`/`MANAGER`); hardened `DELETE /api/orders/delete` (single `getCurrentUser()`, `400`/`403`/`404`/`409` checks, `shipment_locks` guard, preserved `shipments` + `audit_logs`, no `PRAGMA` calls, cleanup of `notifications` and orphaned `batch_priorities`); removed tracked secrets/logs/unused `public/*.svg` assets and updated `.gitignore`/`eslint.config.mjs`. See `STATUS.md` #36.
 
 34. **Security Hardening, Backend Correctness & Migration `0005`**: Hardened `rate_limits` (UUID PK against same-second bursts), added `lock_token` ownership to `shipment_locks`, added indexes (`orders(source_order_number)`, `shipments(order_number, customer_name, created_at DESC)`, `LOWER(users.email)`), constant-time PBKDF2 compare, `getCurrentUser()` across all authenticated API routes, sanitized SVG uploads (`attachment`), `POST /api/user/password` validation + rate limiting, normalized notifications `since` UTC comparison, fixed unreachable `/api/admin/audit/users`, fixed `wix:image://` `parts[3]` parsing, added HTTP security headers in `next.config.ts`, fail-closed `.github/audit-gate.mjs`, and updated safe packages (`postcss`, `tailwindcss`, `wrangler`). See `STATUS.md` #37.
+35. **Phase 2 — Frontend Performance, Shirt Color Swatches & Dark Mode**: Added `src/utils/variantUtils.ts` + `src/components/ColorVariantBadge.tsx` (prominent parsed garment color badges/swatches across queue/modal/details/print/import), `src/components/AutoRefreshControl.tsx` (isolated 1s tick + tab-visibility pause), working Light/Dark theme (`ThemeContext.tsx` via `useSyncExternalStore` + Tailwind v4 `@custom-variant dark`), responsive mobile drawer + keyboard search in `Sidebar`, Order Details USPS validation warnings/auto-corrected address/multi-image thumbnails/explicit Global Note confirm, and 0-error repo-wide `npm run lint`. See `STATUS.md` #38.
 
 ### Pending / Future
 - **Migrate off `@cloudflare/next-on-pages`** (deprecated; peer-caps Next at 15.5.2, so the app is pinned to an unpatchable `next@16.2.6` + `next-auth@5.0.0-beta.31`, with 21 allowlisted + 8 newly-published framework/Auth.js advisories — 29 total). Moving to OpenNext or vinext on **Workers** unblocks patched Next ≥16.4.5 and `@auth/core` ≥0.41.3 and lets the audit allowlist be emptied.
@@ -118,19 +119,21 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 ### Core App, Auth & Context
 - `src/auth.ts` — Auth.js v5 credentials provider + D1 PBKDF2 verification + JWT/session callbacks
 - `src/middleware.ts` — edge route protection + login D1 rate limiting
-- `src/context/ThemeContext.tsx` — client theme provider (`light`, `dark`, `polarized-light`, `polarized-dark`)
+- `src/context/ThemeContext.tsx` — client theme provider (`light`, `dark`) backed by `useSyncExternalStore`
 - `src/components/Providers.tsx` — `SessionProvider` + `ThemeProvider` wrapper
 - `src/types/d1.d.ts` — Cloudflare D1/R2 TypeScript ambient bindings
 
 ### Components
-- `src/components/Sidebar.tsx` — navigation + search bar
-- `src/components/ToastNotifications.tsx` — polling hook + toast UI
+- `src/components/Sidebar.tsx` — navigation (responsive mobile drawer) + keyboard-navigable search bar
+- `src/components/ToastNotifications.tsx` — visibility-aware polling hook + toast UI
 - `src/components/ImageLightbox.tsx` — multi-image modal with keyboard nav
 - `src/components/ItemDetailModal.tsx` — read-only zoomable item detail modal (exploded view)
 - `src/components/AutoGrowTextarea.tsx` — wrapping, auto-resizing textarea for order forms
 - `src/components/PriorityBadge.tsx` — amber flag marker with who/when/why hover tooltip
 - `src/components/PriorityControl.tsx` — priority toggle + priority-note editor (item/batch), calls `/api/orders/priority`
 - `src/components/DeleteConfirmModal.tsx` — accessible single-item / type-to-confirm whole-batch delete modal
+- `src/components/ColorVariantBadge.tsx` — parsed garment color swatch & size badge (with unmapped-color warning option)
+- `src/components/AutoRefreshControl.tsx` — isolated countdown timer & auto-refresh selector (pauses when tab hidden)
 
 ### Utilities
 - `src/utils/hashUtils.ts` — PBKDF2 100k iterations
@@ -138,6 +141,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/utils/clientLogger.ts` — buffered client-side error reporting → `/api/telemetry`
 - `src/utils/trace.ts` — Trace ID generation
 - `src/utils/wixUtils.ts` — image URL transformation
+- `src/utils/variantUtils.ts` — garment color/size parser, swatch color lookup, and PDF URL detector
 - `src/utils/config.ts` — centralized R2 public URL
 - `src/utils/rateLimiter.ts` — D1-backed rate limiter (per-requester cleanup, `INSERT OR IGNORE`, `failClosed` option for auth-sensitive endpoints)
 - `src/utils/session.ts` — `getCurrentUser()` re-validates the session against D1 (live role + instant revocation on delete/demote)

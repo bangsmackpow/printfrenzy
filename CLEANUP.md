@@ -2,7 +2,7 @@
 
 ## Found (YAGNI Audit)
 
-An audit of the codebase identified 10 items (~900+ lines of unnecessary code, 7 completed, 3 remaining):
+An audit of the codebase identified 10 items (~900+ lines of unnecessary code, 8 completed, 2 remaining):
 
 | # | Category | Item | Lines | Reason |
 |---|---|---|---|---|
@@ -27,18 +27,12 @@ An audit of the codebase identified 10 items (~900+ lines of unnecessary code, 7
 | 4 | Deleted `scripts/email-worker.ts` | ✅ |
 | 5 | Deleted `src/app/admin/reports/page.tsx` | ✅ |
 | 6 | Deleted `src/app/api/user/theme/route.ts` + removed fetch call from `ThemeContext.tsx` | ✅ |
+| 7 | Simplified `ThemeContext.tsx`, `globals.css`, and `Sidebar.tsx` to Light/Dark only (removed Polarized themes) | ✅ |
 | 8 | Deleted `src/app/shipping/page.tsx` + removed "Shipping Tool" nav link from `Sidebar.tsx` | ✅ |
 
 All deletions pass `next build` cleanly.
 
 ## Remaining
-
-### 7 — Remove polarized themes (simplify to light/dark only)
-
-**Files to edit:**
-- `src/context/ThemeContext.tsx` — change `type Theme` to `'light' | 'dark'`, simplify `toggleTheme` cycle to just light↔dark
-- `src/app/globals.css` — remove `[data-theme='polarized-dark']` and `[data-theme='polarized-light']` CSS blocks, remove `.polarized *` rule
-- `src/components/Sidebar.tsx` — remove polarized icon (line 218 in current file), change display text from `theme.replace('-', ' ')` to just the theme name
 
 ### 9 — (Optional / Minor) Evaluate if `image_url2-4` columns are worth keeping in schema
 

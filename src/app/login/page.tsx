@@ -26,39 +26,52 @@ export default function LoginPage() {
         setLoading(false);
       } else {
         router.push("/dashboard");
+        router.refresh();
       }
-    } catch (err: unknown) {
+    } catch {
       setError("An unexpected error occurred during login.");
       setLoading(false);
     }
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100">
-      <form onSubmit={handleSubmit} className="bg-white p-8 rounded-lg shadow-md w-96">
-        <h2 className="text-2xl font-bold mb-6 text-center">PrintFrenzy Login</h2>
+    <div className="flex min-h-screen items-center justify-center bg-slate-100 dark:bg-slate-950 px-4">
+      <form onSubmit={handleSubmit} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 rounded-2xl shadow-xl w-full max-w-sm">
+        <h2 className="text-2xl font-black italic uppercase tracking-tight mb-6 text-center text-slate-900 dark:text-slate-100">PrintFrenzy Login</h2>
         {error && (
-          <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-2 rounded mb-4 text-sm font-bold">
+          <div className="bg-red-100 dark:bg-red-950/50 border border-red-400 dark:border-red-800 text-red-700 dark:text-red-300 px-4 py-2.5 rounded-xl mb-4 text-sm font-bold">
             {error === "CredentialsSignin" ? "Invalid email or password" : error}
           </div>
         )}
-        <input 
-          type="email" 
-          placeholder="Email" 
-          className="w-full border p-2 mb-4 rounded" 
-          onChange={(e) => setEmail(e.target.value)}
-          required
-        />
-        <input 
-          type="password" 
-          placeholder="Password" 
-          className="w-full border p-2 mb-4 rounded" 
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
+        <div className="mb-4">
+          <label htmlFor="login-email" className="block text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-1.5">Email</label>
+          <input
+            id="login-email"
+            type="email"
+            autoComplete="email"
+            value={email}
+            placeholder="name@printfrenzy.com"
+            className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2.5 rounded-xl font-medium outline-none focus:ring-2 focus:ring-blue-500"
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+        </div>
+        <div className="mb-6">
+          <label htmlFor="login-password" className="block text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-1.5">Password</label>
+          <input
+            id="login-password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            placeholder="Password"
+            className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-3 py-2.5 rounded-xl font-medium outline-none focus:ring-2 focus:ring-blue-500"
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        </div>
         <button 
           disabled={loading}
-          className={`w-full py-2 rounded font-bold text-white transition-colors ${
+          className={`w-full py-3 rounded-xl font-black uppercase tracking-widest text-xs text-white transition-colors ${
             loading ? "bg-slate-400 cursor-not-allowed" : "bg-blue-600 hover:bg-blue-700"
           }`}
         >

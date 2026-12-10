@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
+import { isPdfUrl } from '@/utils/variantUtils';
 import type { Order } from '@/app/dashboard/page';
 import { PriorityControl } from '@/components/PriorityControl';
+import { ColorVariantBadge } from '@/components/ColorVariantBadge';
 
 interface ItemDetailModalProps {
   item: Order;
@@ -16,27 +18,27 @@ const MIN_SCALE = 1;
 const MAX_SCALE = 5;
 
 const STATUS_COLORS: Record<string, string> = {
-  RECEIVED: 'bg-slate-100 text-slate-600 border-slate-200',
-  ORDERING: 'bg-amber-50 text-amber-600 border-amber-200',
-  PRINTING: 'bg-blue-50 text-blue-600 border-blue-200',
-  STAGING: 'bg-purple-50 text-purple-600 border-purple-200',
-  PRODUCTION: 'bg-indigo-50 text-indigo-600 border-indigo-200',
-  COMPLETED: 'bg-emerald-50 text-emerald-600 border-emerald-200',
-  ARCHIVED: 'bg-slate-50 text-slate-400 border-slate-100',
+  RECEIVED: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+  ORDERING: 'bg-amber-50 text-amber-600 border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800',
+  PRINTING: 'bg-blue-50 text-blue-600 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-800',
+  STAGING: 'bg-purple-50 text-purple-600 border-purple-200 dark:bg-purple-900/40 dark:text-purple-300 dark:border-purple-800',
+  PRODUCTION: 'bg-indigo-50 text-indigo-600 border-indigo-200 dark:bg-indigo-900/40 dark:text-indigo-300 dark:border-indigo-800',
+  COMPLETED: 'bg-emerald-50 text-emerald-600 border-emerald-200 dark:bg-emerald-900/40 dark:text-emerald-300 dark:border-emerald-800',
+  ARCHIVED: 'bg-slate-50 text-slate-400 border-slate-100 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700',
 };
 
 function DetailRow({ label, value, multiline = false }: { label: string; value?: string | number | null; multiline?: boolean }) {
   const display = value === null || value === undefined || value === '' ? '—' : String(value);
   return (
-    <div className="py-3 border-b border-slate-100 last:border-b-0">
+    <div className="py-3 border-b border-slate-100 dark:border-slate-800 last:border-b-0">
       <p className="text-[9px] font-black uppercase tracking-widest text-slate-400 mb-1">{label}</p>
-      <p className={`text-sm font-bold text-slate-900 ${multiline ? 'whitespace-pre-wrap leading-relaxed' : 'break-words'}`}>{display}</p>
+      <p className={`text-sm font-bold text-slate-900 dark:text-slate-100 ${multiline ? 'whitespace-pre-wrap leading-relaxed' : 'break-words'}`}>{display}</p>
     </div>
   );
 }
 
 export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailModalProps) {
-    const images = [item.image_url, item.image_url2, item.image_url3, item.image_url4]
+  const images = [item.image_url, item.image_url2, item.image_url3, item.image_url4]
     .filter((img): img is string => typeof img === 'string' && img.length > 0 && !img.includes('r2.dev/placeholder.svg'));
 
   const [currentImage, setCurrentImage] = useState(0);
@@ -63,20 +65,35 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      if (e.key === 'ArrowRight') setCurrentImage(i => Math.min(i + 1, images.length - 1));
-      if (e.key === 'ArrowLeft') setCurrentImage(i => Math.max(i - 1, 0));
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      const tag = (document.activeElement?.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (images.length === 0) return;
+
+      if (e.key === 'ArrowRight') {
+        setCurrentImage((i) => Math.min(i + 1, images.length - 1));
+        resetView();
+      }
+      if (e.key === 'ArrowLeft') {
+        setCurrentImage((i) => Math.max(i - 1, 0));
+        resetView();
+      }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [onClose, images.length]);
+  }, [onClose, images.length, resetView]);
 
   useEffect(() => {
     if (!dragging) return;
     const onMove = (e: MouseEvent) => {
       if (!dragState.current) return;
       const { startX, startY, baseX, baseY } = dragState.current;
-      setOffset({ x: baseX + (e.clientX - startX), y: baseY + (e.clientY - startY) });
+      const next = { x: baseX + (e.clientX - startX), y: baseY + (e.clientY - startY) };
+      offsetRef.current = next;
+      setOffset(next);
     };
     const onUp = () => {
       dragState.current = null;
@@ -106,20 +123,24 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
   const createdDate = new Date(item.created_at).toLocaleString('en-US', {
     month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
   });
+  const activeUrl = images.length > 0 ? images[Math.min(currentImage, images.length - 1)] : null;
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="item-detail-title"
       className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-3xl w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col shadow-2xl"
-        onClick={e => e.stopPropagation()}
+        className="bg-white dark:bg-slate-900 rounded-3xl w-full max-w-6xl max-h-[92vh] overflow-hidden flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-8 py-5 border-b border-slate-100 shrink-0">
+        <div className="flex items-center justify-between px-6 sm:px-8 py-5 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-4 min-w-0">
-            <h2 className="text-2xl font-black text-slate-900 uppercase italic tracking-tight truncate">
+            <h2 id="item-detail-title" className="text-2xl font-black text-slate-900 dark:text-white uppercase italic tracking-tight truncate">
               Order #{item.order_number}
             </h2>
             <span className={`shrink-0 px-3 py-1 rounded-lg text-[9px] font-black uppercase tracking-widest border ${badgeClass}`}>
@@ -128,7 +149,8 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
           </div>
           <button
             onClick={onClose}
-            className="shrink-0 h-10 w-10 rounded-full bg-slate-50 border border-slate-200 text-slate-400 hover:text-slate-900 hover:border-slate-300 flex items-center justify-center transition-all"
+            aria-label="Close item details"
+            className="shrink-0 h-10 w-10 rounded-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 flex items-center justify-center transition-all"
           >
             <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
           </button>
@@ -140,21 +162,35 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
           <div className="flex flex-col bg-slate-900 min-h-[40vh] md:min-h-0">
             <div
               className="relative flex-1 overflow-hidden"
-              style={{ cursor: scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in' }}
+              style={{ cursor: activeUrl && !isPdfUrl(activeUrl) ? (scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in') : 'default' }}
               onWheel={handleWheel}
               onMouseDown={handleMouseDown}
               onDoubleClick={() => (scale > 1 ? resetView() : zoomBy(2))}
             >
-              {images.length > 0 ? (
-                <Image
-                  src={getPrinterQualityImage(images[currentImage])}
-                  alt={`${item.product_name} ${currentImage + 1}`}
-                  fill
-                  className="object-contain select-none pointer-events-none transition-transform duration-75"
-                  style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
-                  draggable={false}
-                  unoptimized
-                />
+              {activeUrl ? (
+                isPdfUrl(activeUrl) ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white p-6">
+                    <svg className="h-14 w-14 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
+                    <a
+                      href={activeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-black uppercase tracking-widest hover:bg-blue-500"
+                    >
+                      Open PDF Artwork ↗
+                    </a>
+                  </div>
+                ) : (
+                  <Image
+                    src={getPrinterQualityImage(activeUrl, true)}
+                    alt={`${item.product_name} ${currentImage + 1}`}
+                    fill
+                    className="object-contain select-none pointer-events-none transition-transform duration-75"
+                    style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
+                    draggable={false}
+                    unoptimized
+                  />
+                )
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
                   <p className="text-slate-500 text-xs font-black uppercase tracking-widest">No artwork attached</p>
@@ -170,11 +206,16 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
                     <button
                       key={idx}
                       onClick={() => { setCurrentImage(idx); resetView(); }}
+                      aria-label={`Select artwork ${idx + 1}`}
                       className={`relative h-12 w-12 rounded-xl overflow-hidden border-2 transition-all ${
                         idx === currentImage ? 'border-blue-500 scale-105' : 'border-white/20 opacity-50 hover:opacity-100'
                       }`}
                     >
-                      <Image src={getPrinterQualityImage(img)} alt={`Thumb ${idx + 1}`} fill className="object-cover" unoptimized />
+                      {isPdfUrl(img) ? (
+                        <div className="w-full h-full bg-slate-800 text-blue-400 flex items-center justify-center text-[9px] font-black">PDF</div>
+                      ) : (
+                        <Image src={getPrinterQualityImage(img)} alt={`Thumb ${idx + 1}`} fill className="object-cover" unoptimized />
+                      )}
                     </button>
                   ))}
                 </div>
@@ -182,10 +223,10 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 tabular-nums mr-2">
                     {Math.round(scale * 100)}%
                   </span>
-                  <button onClick={() => zoomBy(1 / 1.4)} className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom out">
+                  <button onClick={() => zoomBy(1 / 1.4)} aria-label="Zoom out" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom out">
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" /></svg>
                   </button>
-                  <button onClick={() => zoomBy(1.4)} className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom in">
+                  <button onClick={() => zoomBy(1.4)} aria-label="Zoom in" className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors" title="Zoom in">
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" /></svg>
                   </button>
                   <button onClick={resetView} className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[9px] font-black uppercase tracking-widest transition-colors" title="Reset zoom">
@@ -197,8 +238,9 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
           </div>
 
           {/* Details */}
-          <div className="p-8 overflow-y-auto">
-            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-blue-600 mb-4">Item Details</p>
+          <div className="p-6 sm:p-8 overflow-y-auto">
+            <p className="text-[9px] font-black uppercase tracking-[0.2em] text-blue-600 dark:text-blue-400 mb-4">Item Details</p>
+            <ColorVariantBadge variant={item.variant} showWarning className="mb-5" />
             <PriorityControl
               scope="item"
               id={item.id}

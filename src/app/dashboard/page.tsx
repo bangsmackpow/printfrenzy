@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback, useRef, useMemo } from 'react';
+import { useEffect, useState, Suspense, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
+import { isPdfUrl } from '@/utils/variantUtils';
 import { logClient } from '@/utils/clientLogger';
 import { useSession, signOut } from "next-auth/react";
 import Image from 'next/image';
@@ -11,6 +13,8 @@ import { ImageLightbox } from '@/components/ImageLightbox';
 import { ItemDetailModal } from '@/components/ItemDetailModal';
 import { PriorityBadge } from '@/components/PriorityBadge';
 import { DeleteConfirmModal, DeleteTarget } from '@/components/DeleteConfirmModal';
+import { ColorVariantBadge } from '@/components/ColorVariantBadge';
+import { AutoRefreshControl } from '@/components/AutoRefreshControl';
 
 type OrderStatus = 'RECEIVED' | 'ORDERING' | 'PRINTING' | 'STAGING' | 'PRODUCTION' | 'COMPLETED' | 'ARCHIVED';
 
@@ -41,20 +45,13 @@ export interface Order {
 
 const STAGES: OrderStatus[] = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'];
 
-const REFRESH_KEY = 'pf_queue_refresh';
-const REFRESH_OPTIONS = [
-  { value: '60', label: '60s' },
-  { value: '30', label: '30s' },
-  { value: '5', label: '5s' },
-  { value: 'disabled', label: 'Off' },
-];
-
 function DashboardContent() {
   const { data: session, status: authStatus } = useSession();
   const router = useRouter();
   const [items, setItems] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [filter, setFilter] = useState<OrderStatus | 'ALL'>('RECEIVED');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lightboxImages, setLightboxImages] = useState<string[] | null>(null);
@@ -105,9 +102,13 @@ function DashboardContent() {
       const res = await fetch('/api/orders');
       if (res.ok) {
         setItems(await res.json());
+        setActionError(null);
+      } else if (!silent) {
+        setActionError('Failed to load production queue. Please retry.');
       }
     } catch (err) {
       logClient.error('dashboard_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+      if (!silent) setActionError('Network error while loading production queue.');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -141,54 +142,8 @@ function DashboardContent() {
     }
   }, [authStatus, router, fetchItems, fetchSubscriptions]);
 
-  const [refreshInterval, setRefreshInterval] = useState('60');
-  const [countdown, setCountdown] = useState<number | null>(60);
-  const lastActivityRef = useRef(Date.now());
-
-  useEffect(() => {
-    const saved = localStorage.getItem(REFRESH_KEY);
-    if (saved && REFRESH_OPTIONS.some(o => o.value === saved)) {
-      setRefreshInterval(saved);
-      setCountdown(saved === 'disabled' ? null : parseInt(saved));
-    }
-  }, []);
-
-  useEffect(() => {
-    const markActive = () => { lastActivityRef.current = Date.now(); };
-    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel', 'focus', 'scroll'];
-    events.forEach(e => window.addEventListener(e, markActive, { passive: true }));
-    return () => events.forEach(e => window.removeEventListener(e, markActive));
-  }, []);
-
-  useEffect(() => {
-    if (refreshInterval === 'disabled') {
-      setCountdown(null);
-      return;
-    }
-    const seconds = parseInt(refreshInterval);
-    setCountdown(seconds);
-    const tick = setInterval(() => {
-      setCountdown(prev => {
-        const idleMs = Date.now() - lastActivityRef.current;
-        if (idleMs < 1000) return seconds;
-        if (prev !== null && prev <= 1) {
-          fetchItems(true);
-          return seconds;
-        }
-        return prev === null ? seconds : prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(tick);
-  }, [refreshInterval, fetchItems]);
-
-  const handleRefreshChange = (value: string) => {
-    setRefreshInterval(value);
-    localStorage.setItem(REFRESH_KEY, value);
-    setCountdown(value === 'disabled' ? null : parseInt(value));
-    lastActivityRef.current = Date.now();
-  };
-
   const updateStatus = async (orderId: string, newStatus: OrderStatus) => {
+    setActionError(null);
     try {
       const res = await fetch(`/api/orders/status`, {
         method: 'POST',
@@ -198,14 +153,19 @@ function DashboardContent() {
 
       if (res.ok) {
         setItems(prev => prev.map(item => item.id === orderId ? { ...item, status: newStatus } : item));
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setActionError(data.error || 'Failed to update item status');
       }
     } catch (err) {
       logClient.error('dashboard_status_update_failed', { orderId, newStatus, error: err instanceof Error ? err.message : String(err) });
+      setActionError('Network error while updating item status');
     }
   };
 
   const bulkUpdateStatus = async (newStatus: OrderStatus) => {
     if (selectedIds.length === 0) return;
+    setActionError(null);
     try {
       const res = await fetch(`/api/orders/bulk-status`, {
         method: 'POST',
@@ -216,13 +176,18 @@ function DashboardContent() {
       if (res.ok) {
         setItems(prev => prev.map(item => selectedIds.includes(item.id) ? { ...item, status: newStatus } : item));
         setSelectedIds([]);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setActionError(data.error || 'Bulk status update failed');
       }
     } catch (err) {
       logClient.error('dashboard_bulk_status_update_failed', { newStatus, count: selectedIds.length, error: err instanceof Error ? err.message : String(err) });
+      setActionError('Network error during bulk status update');
     }
   };
 
   const toggleItemPriority = async (id: string, next: boolean) => {
+    setActionError(null);
     try {
       const res = await fetch('/api/orders/priority', {
         method: 'POST',
@@ -230,14 +195,26 @@ function DashboardContent() {
         body: JSON.stringify({ scope: 'item', id, is_priority: next }),
       });
       if (res.ok) {
-        setItems(prev => prev.map(item => item.id === id ? { ...item, is_priority: next ? 1 : 0 } : item));
+        const actor = session?.user?.email || undefined;
+        const now = new Date().toISOString();
+        setItems(prev => prev.map(item => item.id === id ? {
+          ...item,
+          is_priority: next ? 1 : 0,
+          priority_by: next ? actor : undefined,
+          priority_at: next ? now : undefined,
+        } : item));
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setActionError(data.error || 'Failed to update item priority');
       }
     } catch (err) {
       logClient.error('dashboard_item_priority_failed', { id, next, error: err instanceof Error ? err.message : String(err) });
+      setActionError('Network error while updating item priority');
     }
   };
 
   const toggleBatchPriority = async (orderNumber: string, next: boolean) => {
+    setActionError(null);
     try {
       const res = await fetch('/api/orders/priority', {
         method: 'POST',
@@ -245,10 +222,21 @@ function DashboardContent() {
         body: JSON.stringify({ scope: 'batch', order_number: orderNumber, is_priority: next }),
       });
       if (res.ok) {
-        setItems(prev => prev.map(item => item.order_number === orderNumber ? { ...item, batch_is_priority: next ? 1 : 0 } : item));
+        const actor = session?.user?.email || undefined;
+        const now = new Date().toISOString();
+        setItems(prev => prev.map(item => item.order_number === orderNumber ? {
+          ...item,
+          batch_is_priority: next ? 1 : 0,
+          batch_priority_by: next ? actor : undefined,
+          batch_priority_at: next ? now : undefined,
+        } : item));
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setActionError(data.error || 'Failed to update batch priority');
       }
     } catch (err) {
       logClient.error('dashboard_batch_priority_failed', { orderNumber, next, error: err instanceof Error ? err.message : String(err) });
+      setActionError('Network error while updating batch priority');
     }
   };
 
@@ -317,39 +305,41 @@ function DashboardContent() {
   const isAdmin = userRole === 'ADMIN';
   const canDeleteItem = userRole === 'ADMIN' || userRole === 'MANAGER';
 
+  const orderedGroups = useMemo(() => {
+    const filteredItems = filter === 'ALL' ? items : items.filter(i => i.status === filter);
+    const grouped = filteredItems.reduce((acc, item) => {
+      if (!acc[item.order_number]) acc[item.order_number] = [];
+      acc[item.order_number].push(item);
+      return acc;
+    }, {} as Record<string, Order[]>);
+
+    const isBatchPriority = (rows: Order[]) => rows.some(r => r.is_priority || r.batch_is_priority);
+    return Object.entries(grouped)
+      .map(([orderNum, rows], index) => ({
+        orderNum,
+        rows: [...rows].sort((a, b) => (b.is_priority ? 1 : 0) - (a.is_priority ? 1 : 0)),
+        index,
+      }))
+      .sort((a, b) => {
+        const ap = isBatchPriority(a.rows) ? 1 : 0;
+        const bp = isBatchPriority(b.rows) ? 1 : 0;
+        if (ap !== bp) return bp - ap;
+        return a.index - b.index;
+      });
+  }, [items, filter]);
+
+  const handleSilentRefresh = useCallback(() => {
+    void fetchItems(true);
+  }, [fetchItems]);
+
   if (authStatus === 'loading' || loading) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 gap-4">
+      <div className="flex flex-col items-center justify-center min-h-screen bg-slate-50 dark:bg-slate-950 gap-4">
         <div className="h-12 w-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
         <p className="font-black text-[10px] uppercase tracking-widest text-slate-400">Syncing Production Queue</p>
       </div>
     );
   }
-
-  const filteredItems = filter === 'ALL' ? items : items.filter(i => i.status === filter);
-
-  // Group by order_number
-  const grouped = filteredItems.reduce((acc, item) => {
-    if (!acc[item.order_number]) acc[item.order_number] = [];
-    acc[item.order_number].push(item);
-    return acc;
-  }, {} as Record<string, Order[]>);
-
-  // Sort: priority batches float to the top of the stage, and within each batch
-  // priority items float to the top (stable, so created_at ordering is preserved).
-  const isBatchPriority = (rows: Order[]) => rows.some(r => r.is_priority || r.batch_is_priority);
-  const orderedGroups = Object.entries(grouped)
-    .map(([orderNum, rows], index) => ({
-      orderNum,
-      rows: [...rows].sort((a, b) => (b.is_priority ? 1 : 0) - (a.is_priority ? 1 : 0)),
-      index,
-    }))
-    .sort((a, b) => {
-      const ap = isBatchPriority(a.rows) ? 1 : 0;
-      const bp = isBatchPriority(b.rows) ? 1 : 0;
-      if (ap !== bp) return bp - ap;
-      return a.index - b.index;
-    });
 
   const toggleSelect = (id: string) => {
     setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
@@ -365,20 +355,21 @@ function DashboardContent() {
   };
 
   return (
-    <div className="p-8 max-w-[1600px] mx-auto min-h-screen">
-      <header className="flex justify-between items-end mb-12">
+    <div className="p-4 sm:p-8 max-w-[1600px] mx-auto min-h-screen">
+      <header className="flex flex-wrap justify-between items-end gap-6 mb-10">
         <div>
           <div className="flex items-center gap-3 mb-2">
             <div className="h-3 w-3 bg-blue-600 rounded-full animate-pulse"></div>
-            <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Live Production System</p>
+            <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">Live Production System</p>
           </div>
-          <h1 className="text-6xl font-black text-slate-900 tracking-tighter italic uppercase">Print Queue</h1>
+          <h1 className="text-4xl sm:text-6xl font-black text-slate-900 dark:text-white tracking-tighter italic uppercase">Print Queue</h1>
         </div>
         
-        <div className="flex gap-4 items-center">
+        <div className="flex flex-wrap gap-3 items-center max-w-full">
             <button 
                 onClick={() => setShowSubscriptions(!showSubscriptions)}
-                className="relative p-3 bg-white border border-slate-200 rounded-2xl text-slate-400 hover:text-blue-600 hover:border-blue-100 transition-all shadow-sm group"
+                aria-label="Toggle stage notification subscriptions"
+                className="relative p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl text-slate-500 dark:text-slate-400 hover:text-blue-600 hover:border-blue-100 transition-all shadow-sm group"
             >
                 <svg className="w-5 h-5 group-hover:scale-110 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>
                 {subscriptions.length > 0 && (
@@ -388,7 +379,7 @@ function DashboardContent() {
             <button 
                 onClick={handleSync} 
                 disabled={syncing}
-                className="flex items-center gap-2 px-6 py-3 bg-blue-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-slate-900 transition-all shadow-lg shadow-blue-100 disabled:opacity-50"
+                className="flex items-center gap-2 px-5 py-3 bg-blue-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-slate-900 dark:hover:bg-blue-500 transition-all shadow-lg shadow-blue-100 dark:shadow-none disabled:opacity-50"
             >
                 {syncing ? (
                     <>
@@ -402,54 +393,51 @@ function DashboardContent() {
                     </>
                 )}
             </button>
-            <div className="bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200 flex gap-1">
-                {(['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ALL'] as const).map((s) => (
+            <div className="bg-white dark:bg-slate-900 p-1.5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 flex flex-wrap gap-1">
+                {(['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED', 'ALL'] as const).map((s) => (
                     <button
                         key={s}
-                        onClick={() => setFilter(s)}
-                        className={`px-6 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
-                            filter === s ? 'bg-slate-900 text-white shadow-lg' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-50'
+                        onClick={() => { setFilter(s); setSelectedIds([]); }}
+                        className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
+                            filter === s
+                              ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-lg'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                     >
                         {s === 'RECEIVED' ? 'New' : s}
                     </button>
                 ))}
             </div>
-            <div className="flex items-center gap-3 bg-white p-1.5 rounded-2xl shadow-sm border border-slate-200">
-                <select
-                    value={refreshInterval}
-                    onChange={(e) => handleRefreshChange(e.target.value)}
-                    aria-label="Auto-refresh interval"
-                    className="bg-transparent text-[10px] font-black uppercase tracking-widest text-slate-600 cursor-pointer outline-none appearance-none pl-3 pr-1 py-2"
-                >
-                    {REFRESH_OPTIONS.map(opt => (
-                        <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                </select>
-                {countdown !== null ? (
-                    <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-slate-400 whitespace-nowrap pr-2 tabular-nums">
-                        <span className={`h-2 w-2 rounded-full ${countdown <= 5 ? 'bg-red-500 animate-pulse' : 'bg-blue-600'}`} />
-                        {countdown}s
-                    </span>
-                ) : (
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-300 whitespace-nowrap pr-3">Off</span>
-                )}
-            </div>
-            <button onClick={() => signOut()} className="p-3 bg-white border border-slate-200 rounded-2xl text-slate-400 hover:text-red-500 hover:border-red-100 transition-all shadow-sm group">
+            <AutoRefreshControl onRefresh={handleSilentRefresh} />
+            <button
+                onClick={() => signOut()}
+                aria-label="Sign out"
+                className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl text-slate-400 hover:text-red-500 hover:border-red-100 transition-all shadow-sm group"
+            >
                 <svg className="w-5 h-5 group-hover:scale-110 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>
             </button>
         </div>
       </header>
 
+      {actionError && (
+        <div className="mb-8 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-200 px-5 py-3.5 rounded-2xl flex items-center justify-between gap-4">
+          <p className="text-xs font-bold">{actionError}</p>
+          <div className="flex items-center gap-3 shrink-0">
+            <button onClick={() => fetchItems()} className="text-[10px] font-black uppercase tracking-widest underline">Retry</button>
+            <button onClick={() => setActionError(null)} aria-label="Dismiss error" className="text-red-500 hover:text-red-800 font-black">×</button>
+          </div>
+        </div>
+      )}
+
       {/* Subscription Panel */}
       {showSubscriptions && (
-        <div className="mb-10 bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+        <div className="mb-10 bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-700 p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-lg font-black text-slate-900 uppercase italic">Notify Me When Orders Move To...</h3>
-              <p className="text-xs text-slate-400 font-medium mt-1">You&apos;ll get a popup when someone moves an order to a subscribed stage.</p>
+              <h3 className="text-lg font-black text-slate-900 dark:text-white uppercase italic">Notify Me When Orders Move To...</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-medium mt-1">You&apos;ll get a popup when someone moves an order to a subscribed stage.</p>
             </div>
-            <button onClick={() => setShowSubscriptions(false)} className="text-slate-400 hover:text-slate-600">
+            <button onClick={() => setShowSubscriptions(false)} aria-label="Close notifications panel" className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
           </div>
@@ -462,8 +450,8 @@ function DashboardContent() {
                   onClick={() => toggleSubscription(stage)}
                   className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all border-2 ${
                     isSubscribed
-                      ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-100'
-                      : 'bg-white border-slate-200 text-slate-400 hover:border-blue-200 hover:text-blue-600'
+                      ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-100 dark:shadow-none'
+                      : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-blue-200 hover:text-blue-600'
                   }`}
                 >
                   {isSubscribed ? '🔔 ' : ''}{stage}
@@ -475,36 +463,36 @@ function DashboardContent() {
       )}
 
       {selectedIds.length > 0 && (
-        <div className="fixed bottom-10 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-8 py-5 rounded-[2.5rem] shadow-2xl flex items-center gap-8 border border-white/10 backdrop-blur-xl animate-in slide-in-from-bottom-10">
-          <div className="flex items-center gap-3 border-r border-white/10 pr-8">
+        <div className="fixed bottom-6 left-4 right-4 md:left-[calc(50%+8rem)] md:right-auto md:-translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-4 rounded-[2rem] shadow-2xl flex flex-wrap items-center justify-center gap-4 border border-white/10 backdrop-blur-xl animate-in slide-in-from-bottom-10">
+          <div className="flex items-center gap-3 md:border-r md:border-white/10 md:pr-6">
             <span className="h-8 w-8 bg-blue-600 rounded-full flex items-center justify-center font-black text-xs">{selectedIds.length}</span>
-            <p className="text-[10px] font-black uppercase tracking-widest">Selected Items</p>
+            <p className="text-[10px] font-black uppercase tracking-widest">Selected</p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap justify-center gap-2">
             {(['ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED'] as OrderStatus[]).map(status => (
               <button 
                 key={status}
                 onClick={() => bulkUpdateStatus(status)}
-                className="px-5 py-2.5 bg-white/5 hover:bg-white/10 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border border-white/5"
+                className="px-4 py-2 bg-white/5 hover:bg-white/15 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border border-white/5"
               >
                 Move to {status}
               </button>
             ))}
           </div>
-          <button onClick={() => setSelectedIds([])} className="text-[9px] font-black uppercase tracking-widest text-slate-400 hover:text-white ml-4">Cancel</button>
+          <button onClick={() => setSelectedIds([])} className="text-[9px] font-black uppercase tracking-widest text-slate-400 hover:text-white ml-2">Cancel</button>
         </div>
       )}
 
       {orderedGroups.length === 0 ? (
-        <div className="bg-white border-2 border-dashed border-slate-200 rounded-[3rem] p-32 text-center">
-          <div className="h-24 w-24 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-8">
-            <svg className="h-10 w-10 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H4a2 2 0 00-2 2v7m18 0a2 2 0 01-2 2H4a2 2 0 01-2-2m18 0l-2 2H4l-2-2m18-5l-8 8-4-4-6 6" /></svg>
+        <div className="bg-white dark:bg-slate-900 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-[3rem] p-16 sm:p-32 text-center">
+          <div className="h-24 w-24 bg-slate-50 dark:bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-8">
+            <svg className="h-10 w-10 text-slate-300 dark:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 13V6a2 2 0 00-2-2H4a2 2 0 00-2 2v7m18 0a2 2 0 01-2 2H4a2 2 0 01-2-2m18 0l-2 2H4l-2-2m18-5l-8 8-4-4-6 6" /></svg>
           </div>
-          <h3 className="text-2xl font-black text-slate-900 uppercase italic">Queue is Empty</h3>
-          <p className="text-slate-400 font-bold mt-2">No items found for the current filter.</p>
-          <div className="mt-8 flex justify-center gap-4">
-              <a href="/import" className="px-8 py-3 bg-slate-900 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-blue-600 transition-all">Import Wix Orders</a>
-              <a href="/orders/new" className="px-8 py-3 bg-white border border-slate-200 text-slate-900 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-slate-50 transition-all">Manual Order</a>
+          <h3 className="text-2xl font-black text-slate-900 dark:text-white uppercase italic">Queue is Empty</h3>
+          <p className="text-slate-500 dark:text-slate-400 font-bold mt-2">No items found for the current filter.</p>
+          <div className="mt-8 flex flex-wrap justify-center gap-4">
+              <Link href="/import" className="px-8 py-3 bg-slate-900 dark:bg-blue-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-blue-600 transition-all">Import Wix Orders</Link>
+              <Link href="/orders/new" className="px-8 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-slate-50 transition-all">Manual Order</Link>
           </div>
         </div>
       ) : (
@@ -520,11 +508,12 @@ function DashboardContent() {
             
             return (
               <section key={orderNum} className="group/section">
-                <div className="flex items-center gap-6 mb-8 px-4">
+                <div className="flex flex-wrap items-center gap-4 mb-8 px-2">
                   <button 
                     onClick={() => toggleGroup(groupIds)}
-                    className={`h-10 w-10 rounded-2xl flex items-center justify-center transition-all ${
-                        isGroupSelected ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-300 hover:border-blue-200 hover:text-blue-400'
+                    aria-label={`Select all items in batch ${orderNum}`}
+                    className={`h-10 w-10 rounded-2xl flex items-center justify-center transition-all shrink-0 ${
+                        isGroupSelected ? 'bg-blue-600 text-white' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-300 hover:border-blue-200 hover:text-blue-400'
                     }`}
                   >
                     {isGroupSelected ? (
@@ -534,12 +523,12 @@ function DashboardContent() {
                     )}
                   </button>
                   
-                  <div className="flex flex-col">
-                    <p className="text-[10px] font-black uppercase text-slate-400 tracking-widest leading-none mb-1">Batch Identifier</p>
-                    <h2 className="text-4xl font-black text-blue-600 tracking-tighter italic uppercase flex items-center gap-4">
+                  <div className="flex flex-col min-w-0">
+                    <p className="text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 tracking-widest leading-none mb-1">Batch Identifier</p>
+                    <h2 className="text-2xl sm:text-4xl font-black text-blue-600 dark:text-blue-400 tracking-tighter italic uppercase flex flex-wrap items-center gap-3">
                         Batch: {orderNum}
-                        <span className="text-slate-200 font-normal">/</span>
-                        <span className="text-blue-600 text-2xl">
+                        <span className="text-slate-300 dark:text-slate-700 font-normal">/</span>
+                        <span className="text-blue-600 dark:text-blue-400 text-xl sm:text-2xl">
                           {stageItems.length < batchStats.total
                             ? `#${stageItems.length} Shown · ${batchStats.total} Total`
                             : `#${stageItems.length} ${stageItems.length === 1 ? 'Item' : 'Items'}`}
@@ -547,14 +536,16 @@ function DashboardContent() {
                     </h2>
                   </div>
 
-                  <div className="flex-grow h-[1px] bg-slate-100 group-hover/section:bg-blue-100 transition-colors"></div>
+                  <div className="flex-grow h-[1px] bg-slate-200 dark:bg-slate-800 group-hover/section:bg-blue-100 transition-colors hidden lg:block"></div>
 
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <button
                         onClick={() => toggleBatchPriority(orderNum, !batchPriority)}
                         title={batchPriority ? 'Remove priority from this entire batch' : 'Mark this entire batch as priority'}
                         className={`px-5 py-3 rounded-2xl font-black uppercase text-[10px] tracking-widest transition-all shadow-sm border flex items-center gap-2 ${
-                            batchPriority ? 'bg-amber-400 border-amber-400 text-amber-950 hover:bg-amber-300' : 'bg-white border-slate-200 text-slate-400 hover:border-amber-200 hover:text-amber-600'
+                            batchPriority
+                              ? 'bg-amber-400 border-amber-400 text-amber-950 hover:bg-amber-300'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-amber-200 hover:text-amber-600'
                         }`}
                     >
                         <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" strokeLinecap="round" strokeWidth={2.5} /></svg>
@@ -573,7 +564,7 @@ function DashboardContent() {
                     )}
                     <button 
                         onClick={() => router.push(`/orders/details?order_number=${encodeURIComponent(orderNum)}`)}
-                        className="px-6 py-3 bg-white border border-slate-200 text-slate-900 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:border-blue-200 hover:text-blue-600 transition-all shadow-sm"
+                        className="px-6 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:border-blue-200 hover:text-blue-600 transition-all shadow-sm"
                     >
                         View Full Details
                     </button>
@@ -585,7 +576,7 @@ function DashboardContent() {
                               totalCount: batchStats.total,
                               stageBreakdown: batchStats.stages,
                             })}
-                            className="px-4 py-3 bg-red-50 border border-red-200 text-red-500 rounded-2xl hover:text-red-700 hover:border-red-300 hover:bg-red-100 transition-all shadow-sm font-black uppercase text-[9px] tracking-widest"
+                            className="px-4 py-3 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 rounded-2xl hover:text-red-700 hover:border-red-300 hover:bg-red-100 transition-all shadow-sm font-black uppercase text-[9px] tracking-widest"
                             title={`Delete entire batch (${batchStats.total} items across all stages)`}
                         >
                             Delete Batch ({batchStats.total})
@@ -598,27 +589,43 @@ function DashboardContent() {
                   {stageItems.map((item) => (
                     <div 
                       key={item.id} 
-                      className={`group relative bg-white rounded-[2rem] border-2 transition-all duration-500 flex flex-col overflow-hidden ${
+                      className={`group relative bg-white dark:bg-slate-900 rounded-[2rem] border-2 transition-all duration-300 flex flex-col overflow-hidden ${
                         selectedIds.includes(item.id) 
-                          ? 'border-blue-600 shadow-2xl shadow-blue-100 scale-[1.02]' 
-                          : 'border-slate-100 hover:border-blue-200 shadow-xl shadow-slate-200/50'
+                          ? 'border-blue-600 shadow-2xl shadow-blue-100 dark:shadow-none scale-[1.02]' 
+                          : 'border-slate-100 dark:border-slate-800 hover:border-blue-200 dark:hover:border-blue-700 shadow-xl shadow-slate-200/50 dark:shadow-none'
                       }`}
                     >
-                      {/* Checkbox Overlay */}
+                      {/* Checkbox Overlay (always reachable on touch/tablet) */}
                       <button 
                         onClick={() => toggleSelect(item.id)}
+                        aria-label={`Select ${item.product_name}`}
                         className={`absolute top-4 left-4 z-10 h-8 w-8 rounded-xl flex items-center justify-center transition-all ${
-                            selectedIds.includes(item.id) ? 'bg-blue-600 text-white rotate-0' : 'bg-white/90 backdrop-blur shadow-md text-slate-300 opacity-0 group-hover:opacity-100 -rotate-12 group-hover:rotate-0'
+                            selectedIds.includes(item.id)
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white/90 dark:bg-slate-800/90 backdrop-blur shadow-md text-slate-400 hover:text-blue-600'
                         }`}
                       >
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
                       </button>
 
                       {/* Image Container */}
-                      <div className="aspect-square relative overflow-hidden bg-slate-50 group-hover:bg-blue-50 transition-colors">
+                      <div className="aspect-square relative overflow-hidden bg-slate-50 dark:bg-slate-800 group-hover:bg-blue-50 dark:group-hover:bg-slate-800/80 transition-colors">
                         {(() => {
                           const allImages = [item.image_url, item.image_url2, item.image_url3, item.image_url4].filter((img): img is string => Boolean(img));
                           if (allImages.length <= 1) {
+                            if (isPdfUrl(item.image_url)) {
+                              return (
+                                <a
+                                  href={item.image_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="w-full h-full flex flex-col items-center justify-center gap-2 text-blue-600 dark:text-blue-400 p-6"
+                                >
+                                  <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z" /></svg>
+                                  <span className="text-[10px] font-black uppercase tracking-widest">PDF Artwork ↗</span>
+                                </a>
+                              );
+                            }
                             return (
                               <div
                                 className="w-full h-full cursor-pointer"
@@ -635,20 +642,24 @@ function DashboardContent() {
                             );
                           }
                           return (
-                            <div className="grid grid-cols-2 grid-rows-2 w-full h-full gap-px bg-slate-100">
+                            <div className="grid grid-cols-2 grid-rows-2 w-full h-full gap-px bg-slate-100 dark:bg-slate-700">
                               {allImages.slice(0, 4).map((img, idx) => (
                                 <div
                                   key={idx}
-                                  className="relative bg-slate-50 cursor-pointer hover:bg-blue-50 transition-colors"
+                                  className="relative bg-slate-50 dark:bg-slate-800 cursor-pointer hover:bg-blue-50 transition-colors"
                                   onClick={() => setLightboxImages(allImages)}
                                 >
-                                  <Image 
-                                    src={getPrinterQualityImage(img)} 
-                                    alt={`${item.product_name} ${idx + 1}`} 
-                                    fill 
-                                    className="object-contain p-1"
-                                    unoptimized
-                                  />
+                                  {isPdfUrl(img) ? (
+                                    <div className="w-full h-full flex items-center justify-center text-[10px] font-black uppercase text-blue-600">PDF</div>
+                                  ) : (
+                                    <Image 
+                                      src={getPrinterQualityImage(img)} 
+                                      alt={`${item.product_name} ${idx + 1}`} 
+                                      fill 
+                                      className="object-contain p-1"
+                                      unoptimized
+                                    />
+                                  )}
                                 </div>
                               ))}
                             </div>
@@ -680,16 +691,18 @@ function DashboardContent() {
 
                       {/* Content */}
                       <div className="p-6 flex-grow flex flex-col">
-                        <div className="mb-4">
-                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 truncate">{item.customer_name}</p>
-                            <h3 className="text-lg font-black text-slate-900 leading-tight uppercase italic truncate">{item.product_name}</h3>
+                        <div className="mb-3">
+                            <p className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 truncate">{item.customer_name}</p>
+                            <h3 className="text-lg font-black text-slate-900 dark:text-white leading-tight uppercase italic truncate">{item.product_name}</h3>
                         </div>
 
+                        <ColorVariantBadge variant={item.variant} compact className="mb-3" />
+
                         <div className="flex gap-2 mb-4">
-                            <span className="bg-slate-900 text-white px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest italic">
+                            <span className="bg-slate-900 dark:bg-slate-700 text-white px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest italic">
                                 x{item.quantity}
                             </span>
-                            <span className="bg-slate-50 border border-slate-100 text-slate-600 px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest truncate">
+                            <span className="bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest truncate">
                                 {item.variant || 'Standard'}
                             </span>
                         </div>
@@ -697,10 +710,10 @@ function DashboardContent() {
                         <button
                           onClick={(e) => { e.stopPropagation(); toggleItemPriority(item.id, !item.is_priority); }}
                           title={item.is_priority ? 'Remove priority from this item' : 'Mark this item as priority'}
-                          className={`mb-4 w-full py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border flex items-center justify-center gap-1.5 ${
+                          className={`mb-3 w-full py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border flex items-center justify-center gap-1.5 ${
                             item.is_priority
                               ? 'bg-amber-400 border-amber-400 text-amber-950'
-                              : 'bg-white border-slate-100 text-slate-400 hover:border-amber-200 hover:text-amber-600'
+                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-amber-200 hover:text-amber-600'
                           }`}
                         >
                           <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" /><line x1="4" y1="22" x2="4" y2="15" strokeLinecap="round" strokeWidth={2.5} /></svg>
@@ -710,7 +723,7 @@ function DashboardContent() {
                         {canDeleteItem && (
                           <button
                             onClick={(e) => { e.stopPropagation(); setDeleteTarget({ mode: 'item', item }); }}
-                            className="mb-4 w-full py-2 bg-red-50/80 border border-red-200/80 text-red-600 rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-red-100 hover:border-red-300 transition-all flex items-center justify-center gap-1.5"
+                            className="mb-4 w-full py-2 bg-red-50/80 dark:bg-red-950/40 border border-red-200/80 dark:border-red-800 text-red-600 dark:text-red-400 rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-red-100 hover:border-red-300 transition-all flex items-center justify-center gap-1.5"
                             title="Remove only this item"
                           >
                             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h14" /></svg>
@@ -720,24 +733,24 @@ function DashboardContent() {
 
                         <div className="mt-auto space-y-2">
                             <div className="flex justify-between items-end mb-1 px-1">
-                                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Quick Move</label>
+                                <label className="text-[9px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">Quick Move</label>
                                 <button 
                                     onClick={() => router.push(`/orders/${item.id}/edit`)}
-                                    className="text-[9px] font-black text-blue-600 uppercase tracking-widest hover:text-slate-900 transition-colors flex items-center gap-1"
+                                    className="text-[9px] font-black text-blue-600 dark:text-blue-400 uppercase tracking-widest hover:text-slate-900 dark:hover:text-white transition-colors flex items-center gap-1"
                                 >
                                     <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg>
                                     Modify
                                 </button>
                             </div>
                             <div className="grid grid-cols-2 gap-2">
-                                {(['PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED'] as const).map((s) => (
+                                {(['ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED'] as const).map((s) => (
                                     <button
                                         key={s}
                                         onClick={() => updateStatus(item.id, s)}
                                         className={`py-2 rounded-xl text-[8px] font-black uppercase tracking-[0.15em] transition-all border ${
                                             item.status === s 
-                                                ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-100' 
-                                                : 'bg-white border-slate-100 text-slate-400 hover:border-blue-200 hover:text-blue-600'
+                                                ? 'bg-blue-600 border-blue-600 text-white shadow-lg shadow-blue-100 dark:shadow-none' 
+                                                : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-blue-200 hover:text-blue-600'
                                         }`}
                                     >
                                         {s}

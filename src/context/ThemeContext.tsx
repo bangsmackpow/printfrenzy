@@ -1,9 +1,8 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { useSession } from 'next-auth/react';
+import { createContext, useContext, useEffect, useCallback, useSyncExternalStore } from 'react';
 
-type Theme = 'light' | 'dark' | 'polarized-light' | 'polarized-dark';
+type Theme = 'light' | 'dark';
 
 interface ThemeContextType {
   theme: Theme;
@@ -13,52 +12,53 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+const listeners = new Set<() => void>();
+
+function subscribeTheme(listener: () => void): () => void {
+  listeners.add(listener);
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === 'theme') listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+function getThemeSnapshot(): Theme {
+  if (typeof window === 'undefined') return 'light';
+  const saved = localStorage.getItem('theme');
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function getServerSnapshot(): Theme {
+  return 'light';
+}
+
+function writeTheme(next: Theme) {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('theme', next);
+  }
+  listeners.forEach((l) => l());
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const { data: session } = useSession();
-  const [theme, setTheme] = useState<Theme>('light');
-  const [isLoaded, setIsLoaded] = useState(false);
+  const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getServerSnapshot);
 
-  // Initial load from session or localStorage
   useEffect(() => {
-    if (!isLoaded) {
-      const saved = localStorage.getItem('theme') as Theme;
-      if (session?.user?.theme) {
-        setTheme(session.user.theme as Theme);
-      } else if (saved) {
-        setTheme(saved);
-      } else if (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-        setTheme('dark');
-      }
-      setIsLoaded(true);
-    }
-  }, [session, isLoaded]);
-
-  // Sync to backend and apply locally
-  useEffect(() => {
-    if (!isLoaded) return;
-
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('theme', theme);
-    
-    // Standard dark class for tailwind
-    if (theme.includes('dark')) {
-        document.documentElement.classList.add('dark');
-    } else {
-        document.documentElement.classList.remove('dark');
-    }
-  }, [theme, session, isLoaded]);
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
 
   const toggleTheme = useCallback(() => {
-    setTheme(prev => {
-      if (prev === 'light') return 'dark';
-      if (prev === 'dark') return 'polarized-dark';
-      if (prev === 'polarized-dark') return 'polarized-light';
-      return 'light';
-    });
+    const next: Theme = getThemeSnapshot() === 'light' ? 'dark' : 'light';
+    writeTheme(next);
   }, []);
 
   const setExactTheme = useCallback((t: Theme) => {
-    setTheme(t);
+    writeTheme(t);
   }, []);
 
   return (

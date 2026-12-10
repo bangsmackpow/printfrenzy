@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback, useRef } from 'react';
+import { useEffect, useState, Suspense, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
 import { logClient } from '@/utils/clientLogger';
+import { ColorVariantBadge } from '@/components/ColorVariantBadge';
+import { isPdfUrl } from '@/utils/variantUtils';
 import Image from 'next/image';
 
 interface Order {
@@ -27,11 +30,9 @@ function PrintContent() {
   const [items, setItems] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedBatches, setSelectedBatches] = useState<Set<string>>(new Set());
-  const [printing, setPrinting] = useState(false);
   const searchParams = useSearchParams();
   const orderNumber = searchParams.get('order_number');
   const customerFilter = searchParams.get('customer');
-  const printRef = useRef<HTMLDivElement>(null);
 
   const fetchDetails = useCallback(async () => {
     setLoading(true);
@@ -86,16 +87,14 @@ function PrintContent() {
   };
 
   const handlePrint = () => {
-    setPrinting(true);
     setTimeout(() => {
       window.print();
-      setPrinting(false);
-    }, 100);
+    }, 50);
   };
 
   if (loading) {
     return (
-        <div className="min-h-screen bg-[#f8fafc] flex flex-col items-center justify-center p-20 text-center gap-6">
+        <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950 flex flex-col items-center justify-center p-20 text-center gap-6">
             <div className="h-12 w-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
             <p className="font-black text-[10px] uppercase tracking-widest text-slate-400">Loading Order Sheets</p>
         </div>
@@ -104,15 +103,15 @@ function PrintContent() {
 
   if (!items.length) {
     return (
-        <div className="min-h-screen bg-[#f8fafc] flex flex-col items-center justify-center p-20 text-center gap-6">
-            <div className="h-20 w-20 bg-slate-100 rounded-full flex items-center justify-center animate-pulse">
-                <svg className="h-10 w-10 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 00-2 2h2m2 4h10a2 2 0 002-2v-3a2 2 0 00-2-2H5a2 2 0 00-2 2v3a2 2 0 002 2zm0 0v-9a2 2 0 012-2h6a2 2 0 012 2v9m-8-3h4" /></svg>
+        <div className="min-h-screen bg-[#f8fafc] dark:bg-slate-950 flex flex-col items-center justify-center p-20 text-center gap-6">
+            <div className="h-20 w-20 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center animate-pulse">
+                <svg className="h-10 w-10 text-slate-300 dark:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 00-2 2h2m2 4h10a2 2 0 002-2v-3a2 2 0 00-2-2H5a2 2 0 00-2 2v3a2 2 0 002 2zm0 0v-9a2 2 0 012-2h6a2 2 0 012 2v9m-8-3h4" /></svg>
             </div>
             <div>
-                <h2 className="text-2xl font-black uppercase text-slate-900 tracking-tighter">No Items Ready to Print</h2>
-                <p className="text-slate-400 font-bold text-sm mt-2">Add items to the &quot;Print Queue&quot; status to see them here.</p>
+                <h2 className="text-2xl font-black uppercase text-slate-900 dark:text-slate-100 tracking-tighter">No Items Ready to Print</h2>
+                <p className="text-slate-400 font-bold text-sm mt-2">Add items to the &quot;PRINTING&quot; stage to see them here.</p>
             </div>
-            <a href="/dashboard" className="text-blue-600 font-black uppercase tracking-widest text-xs hover:underline">← Back to Queue</a>
+            <Link href="/dashboard" className="text-blue-600 dark:text-blue-400 font-black uppercase tracking-widest text-xs hover:underline">← Back to Queue</Link>
         </div>
     );
   }
@@ -121,29 +120,29 @@ function PrintContent() {
   const selectedCount = [...selectedBatches].reduce((sum, batch) => sum + (grouped[batch]?.length || 0), 0);
 
   return (
-    <div className="bg-[#f8fafc] min-h-screen">
+    <div className="bg-[#f8fafc] dark:bg-slate-950 min-h-screen">
       {/* Selection UI - hidden during print */}
       <div className="no-print">
         <div className="p-8 max-w-6xl mx-auto">
-          <div className="mb-10 flex items-center justify-between">
+          <div className="mb-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h1 className="text-4xl font-black text-slate-900 tracking-tight italic">Order Sheets</h1>
-              <p className="text-slate-500 mt-2 font-medium">Select which batches to print.</p>
+              <h1 className="text-4xl font-black text-slate-900 dark:text-slate-100 tracking-tight italic">Order Sheets</h1>
+              <p className="text-slate-500 dark:text-slate-400 mt-2 font-medium">Select which batches to print.</p>
             </div>
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-3 bg-white px-6 py-3 rounded-2xl shadow-sm border border-slate-200">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-3 bg-white dark:bg-slate-900 px-6 py-3 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800">
                 <span className="h-8 w-8 bg-blue-600 rounded-full flex items-center justify-center font-black text-white text-sm">{selectedBatches.size}</span>
-                <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{selectedCount} Items Selected</span>
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400">{selectedCount} Items Selected</span>
               </div>
               <button 
                 onClick={selectAll}
-                className="px-5 py-3 bg-white border border-slate-200 rounded-2xl font-black uppercase text-[10px] tracking-widest text-slate-600 hover:border-blue-200 hover:text-blue-600 transition-all shadow-sm"
+                className="px-5 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl font-black uppercase text-[10px] tracking-widest text-slate-600 dark:text-slate-300 hover:border-blue-200 hover:text-blue-600 transition-all shadow-sm"
               >
                 Select All
               </button>
               <button 
                 onClick={clearAll}
-                className="px-5 py-3 bg-white border border-slate-200 rounded-2xl font-black uppercase text-[10px] tracking-widest text-slate-600 hover:border-red-200 hover:text-red-600 transition-all shadow-sm"
+                className="px-5 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl font-black uppercase text-[10px] tracking-widest text-slate-600 dark:text-slate-300 hover:border-red-200 hover:text-red-600 transition-all shadow-sm"
               >
                 Clear All
               </button>
@@ -159,26 +158,26 @@ function PrintContent() {
                   onClick={() => toggleBatch(batch)}
                   className={`text-left p-6 rounded-2xl border-2 transition-all ${
                     isSelected
-                      ? 'border-blue-600 bg-blue-50/50 shadow-lg shadow-blue-100/50'
-                      : 'border-slate-200 bg-white hover:border-slate-300 shadow-sm'
+                      ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30 shadow-lg shadow-blue-100/50 dark:shadow-none'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 shadow-sm'
                   }`}
                 >
                   <div className="flex items-start justify-between mb-3">
                     <div className="flex items-center gap-3">
                       <div className={`h-6 w-6 rounded-lg flex items-center justify-center transition-all ${
-                        isSelected ? 'bg-blue-600' : 'bg-slate-100 border border-slate-200'
+                        isSelected ? 'bg-blue-600' : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700'
                       }`}>
                         {isSelected && (
                           <svg className="w-3.5 h-3.5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>
                         )}
                       </div>
-                      <span className="font-black text-slate-900 text-sm">#{batch}</span>
+                      <span className="font-black text-slate-900 dark:text-slate-100 text-sm">#{batch}</span>
                     </div>
-                    <span className="bg-slate-900 text-white px-2.5 py-1 rounded-lg text-[10px] font-black uppercase">{batchItems.length} items</span>
+                    <span className="bg-slate-900 dark:bg-slate-800 text-white px-2.5 py-1 rounded-lg text-[10px] font-black uppercase">{batchItems.length} items</span>
                   </div>
                   <div className="space-y-1">
                     {batchItems.slice(0, 3).map(item => (
-                      <p key={item.id} className="text-xs font-medium text-slate-500 truncate">{item.customer_name} — {item.product_name}</p>
+                      <p key={item.id} className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">{item.customer_name} — {item.product_name}</p>
                     ))}
                     {batchItems.length > 3 && (
                       <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">+{batchItems.length - 3} more</p>
@@ -193,7 +192,7 @@ function PrintContent() {
             <button 
               onClick={handlePrint}
               disabled={selectedBatches.size === 0}
-              className="bg-slate-900 text-white px-12 py-5 rounded-full font-black uppercase tracking-widest hover:bg-blue-600 transition-all shadow-2xl text-sm flex items-center gap-4 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-slate-900"
+              className="bg-slate-900 dark:bg-blue-600 text-white px-12 py-5 rounded-full font-black uppercase tracking-widest hover:bg-blue-600 dark:hover:bg-blue-500 transition-all shadow-2xl text-sm flex items-center gap-4 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-slate-900"
             >
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 00-2 2h2m2 4h10a2 2 0 002-2v-3a2 2 0 00-2-2H5a2 2 0 00-2 2v3a2 2 0 002 2zm0 0v-9a2 2 0 012-2h6a2 2 0 012 2v9m-8-3h4" /></svg>
               Print {selectedCount} Selected Items
@@ -203,7 +202,7 @@ function PrintContent() {
       </div>
 
       {/* Printable content */}
-      <div ref={printRef} className="print-only bg-white text-black min-h-screen p-8 print:p-0">
+      <div className="print-only bg-white text-black min-h-screen p-8 print:p-0">
         {batchEntries.map(([batch, parts]) => {
           if (!selectedBatches.has(batch)) return null;
 
@@ -242,31 +241,44 @@ function PrintContent() {
                 <div className="p-8 space-y-6">
                   <div className="flex gap-8 items-start">
                     {(() => {
-                      const allImages = [item.image_url, item.image_url2, item.image_url3, item.image_url4].filter((img): img is string => Boolean(img));
+                      const allImages = [item.image_url, item.image_url2, item.image_url3, item.image_url4].filter((img): img is string => Boolean(img) && img !== 'null' && img !== 'undefined');
                       if (allImages.length <= 1) {
+                        const single = allImages[0] || item.image_url;
                         return (
-                          <div className="w-48 h-48 relative bg-slate-50 border-2 border-slate-100 rounded-2xl flex-shrink-0">
-                            <Image
-                              src={getPrinterQualityImage(item.image_url, true)}
-                              alt="Artwork"
-                              fill
-                              className="object-contain p-4"
-                              unoptimized
-                            />
+                          <div className="w-48 h-48 relative bg-slate-50 border-2 border-slate-100 rounded-2xl flex-shrink-0 flex items-center justify-center">
+                            {single && isPdfUrl(single) ? (
+                              <div className="text-center p-4">
+                                <span className="px-3 py-1 bg-red-100 text-red-700 rounded-lg text-xs font-black uppercase">PDF Artwork</span>
+                              </div>
+                            ) : single ? (
+                              <Image
+                                src={getPrinterQualityImage(single, true)}
+                                alt="Artwork"
+                                fill
+                                className="object-contain p-4"
+                                unoptimized
+                              />
+                            ) : (
+                              <span className="text-[10px] font-black uppercase text-slate-400">No Art</span>
+                            )}
                           </div>
                         );
                       }
                       return (
                         <div className="w-48 h-48 flex-shrink-0 grid grid-cols-2 grid-rows-2 gap-px bg-slate-200 rounded-2xl overflow-hidden border-2 border-slate-100">
-                          {allImages.slice(0, 4).map((img, idx) => (
-                            <div key={idx} className="relative bg-slate-50">
-                              <Image
-                                src={getPrinterQualityImage(img, true)}
-                                alt={`Artwork ${idx + 1}`}
-                                fill
-                                className="object-contain p-1"
-                                unoptimized
-                              />
+                          {allImages.slice(0, 4).map((img, imgIdx) => (
+                            <div key={imgIdx} className="relative bg-slate-50 flex items-center justify-center">
+                              {isPdfUrl(img) ? (
+                                <span className="text-[9px] font-black text-red-600 uppercase">PDF</span>
+                              ) : (
+                                <Image
+                                  src={getPrinterQualityImage(img, true)}
+                                  alt={`Artwork ${imgIdx + 1}`}
+                                  fill
+                                  className="object-contain p-1"
+                                  unoptimized
+                                />
+                              )}
                             </div>
                           ))}
                         </div>
@@ -279,6 +291,8 @@ function PrintContent() {
                         <h2 className="text-3xl font-black tracking-tighter leading-tight italic uppercase text-slate-900">{item.product_name}</h2>
                       </div>
 
+                      <ColorVariantBadge variant={item.variant} showWarning />
+
                       <div className="bg-slate-50 p-4 rounded-xl border-2 border-slate-100">
                         <p className="text-[9px] font-black uppercase text-blue-600 tracking-widest mb-1">Variant / Options</p>
                         <p className="text-lg font-black uppercase italic text-slate-700">{item.variant || 'Standard'}</p>
@@ -287,14 +301,14 @@ function PrintContent() {
                       {item.print_name && (
                         <div className="bg-blue-600 p-5 rounded-xl text-white">
                           <p className="text-[9px] font-black uppercase text-blue-200 tracking-widest mb-1">Name to Print</p>
-                          <p className="text-4xl font-black tracking-tighter uppercase italic">{item.print_name}</p>
+                          <p className="text-4xl font-black tracking-tighter uppercase italic whitespace-pre-wrap">{item.print_name}</p>
                         </div>
                       )}
 
                       {item.notes && (
                         <div className="bg-amber-50 p-4 rounded-xl border-2 border-amber-400 border-dashed">
                           <p className="text-[9px] font-black uppercase text-amber-600 tracking-widest mb-1">Production Notes</p>
-                          <p className="text-sm font-black italic text-slate-700 leading-tight">"{item.notes}"</p>
+                          <p className="text-sm font-black italic text-slate-700 leading-tight whitespace-pre-wrap">&ldquo;{item.notes}&rdquo;</p>
                         </div>
                       )}
                     </div>

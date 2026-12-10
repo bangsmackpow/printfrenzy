@@ -48,6 +48,7 @@ export default function VinylCalculator() {
   const [quantity, setQuantity] = useState<number>(1);
   const [weedingDifficulty, setWeedingDifficulty] = useState<number>(0); // 0-100% extra
   const [quoteNotes, setQuoteNotes] = useState<string>("");
+  const [quoteRef] = useState<string>(() => Date.now().toString().slice(-6));
 
   const handleModeChange = (newMode: PricingMode) => {
     setMode(newMode);
@@ -60,7 +61,7 @@ export default function VinylCalculator() {
     const weedingExtra = basePricePerUnit * (weedingDifficulty / 100);
     const unitPrice = basePricePerUnit + weedingExtra;
     
-    let totalItemsPrice = unitPrice * quantity;
+    const totalItemsPrice = unitPrice * quantity;
     const subtotal = totalItemsPrice + setupFee;
     const finalTotal = Math.max(subtotal, minCharge);
     const isMinApplied = subtotal < minCharge;
@@ -77,15 +78,15 @@ export default function VinylCalculator() {
   }, [width, height, rate, setupFee, minCharge, quantity, weedingDifficulty]);
 
   return (
-    <div className="min-h-screen bg-slate-50 p-8 md:p-16">
-      <div className="max-w-5xl mx-auto">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-8 md:p-16 print:bg-white print:p-0">
+      <div className="max-w-5xl mx-auto no-print">
         <header className="flex items-center gap-4 mb-12">
-            <button onClick={() => router.back()} className="h-12 w-12 bg-white border border-slate-200 rounded-2xl flex items-center justify-center text-slate-400 hover:text-blue-600 transition-all shadow-sm">
+            <button onClick={() => router.back()} aria-label="Go back" className="h-12 w-12 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex items-center justify-center text-slate-400 hover:text-blue-600 transition-all shadow-sm">
                 <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
             </button>
             <div>
                 <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">RGC Production Tools</p>
-                <h1 className="text-4xl font-black text-slate-900 tracking-tighter italic uppercase">Vinyl Sign Pricing Calc</h1>
+                <h1 className="text-4xl font-black text-slate-900 dark:text-slate-100 tracking-tighter italic uppercase">Vinyl Sign Pricing Calc</h1>
             </div>
         </header>
 
@@ -93,20 +94,20 @@ export default function VinylCalculator() {
             {/* Presets & Config */}
             <div className="lg:col-span-2 space-y-8">
                 {/* Mode Selector */}
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     {(Object.keys(PRESETS) as PricingMode[]).map((m) => (
                         <button
                             key={m}
                             onClick={() => handleModeChange(m)}
                             className={`p-6 rounded-[2rem] border-2 transition-all text-left flex flex-col justify-between h-40 ${
                                 mode === m 
-                                ? 'bg-slate-900 border-slate-900 text-white shadow-xl scale-[1.02]' 
-                                : 'bg-white border-slate-100 text-slate-400 hover:border-slate-200'
+                                ? 'bg-slate-900 dark:bg-blue-600 border-slate-900 dark:border-blue-600 text-white shadow-xl scale-[1.02]' 
+                                : 'bg-white dark:bg-slate-900 border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:border-slate-200 dark:hover:border-slate-700'
                             }`}
                         >
                             <span className="text-[10px] font-black uppercase tracking-widest">{PRESETS[m].label}</span>
                             <div>
-                                <p className={`text-2xl font-black italic tracking-tighter ${mode === m ? 'text-blue-400' : 'text-slate-900'}`}>
+                                <p className={`text-2xl font-black italic tracking-tighter ${mode === m ? 'text-blue-400 dark:text-white' : 'text-slate-900 dark:text-slate-100'}`}>
                                     ${PRESETS[m].defaultRate}<span className="text-[10px] uppercase font-bold ml-1">/ sq in</span>
                                 </p>
                                 <p className="text-[9px] font-bold opacity-60 mt-1 leading-tight">{PRESETS[m].description}</p>
@@ -116,20 +117,20 @@ export default function VinylCalculator() {
                 </div>
 
                 {/* Primary Inputs */}
-                <div className="bg-white rounded-[2.5rem] p-10 shadow-xl shadow-slate-200/50 border border-slate-100 grid grid-cols-1 md:grid-cols-2 gap-10">
+                <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-10 shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-10">
                     <div className="space-y-8">
                         <div className="space-y-4">
                             <div className="flex justify-between items-end">
                                 <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Width (Inches)</label>
                                 <input 
-                                    type="number" value={width} onChange={(e) => setWidth(Number(e.target.value))}
-                                    className="w-20 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2 text-right font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                    type="number" min="0.25" step="0.25" value={width} onChange={(e) => setWidth(Math.max(0.25, Number(e.target.value) || 0.25))}
+                                    className="w-20 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl px-3 py-2 text-right font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                             </div>
                             <input 
                                 type="range" min="1" max="120" step="0.25"
-                                value={width} onChange={(e) => setWidth(Number(e.target.value))}
-                                className="w-full h-2 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                                value={width} onChange={(e) => setWidth(Math.max(0.25, Number(e.target.value) || 0.25))}
+                                className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600"
                             />
                         </div>
 
@@ -137,14 +138,14 @@ export default function VinylCalculator() {
                             <div className="flex justify-between items-end">
                                 <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Height (Inches)</label>
                                 <input 
-                                    type="number" value={height} onChange={(e) => setHeight(Number(e.target.value))}
-                                    className="w-20 bg-slate-50 border border-slate-100 rounded-xl px-3 py-2 text-right font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                    type="number" min="0.25" step="0.25" value={height} onChange={(e) => setHeight(Math.max(0.25, Number(e.target.value) || 0.25))}
+                                    className="w-20 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-xl px-3 py-2 text-right font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                             </div>
                             <input 
                                 type="range" min="1" max="120" step="0.25"
-                                value={height} onChange={(e) => setHeight(Number(e.target.value))}
-                                className="w-full h-2 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-blue-600"
+                                value={height} onChange={(e) => setHeight(Math.max(0.25, Number(e.target.value) || 0.25))}
+                                className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-blue-600"
                             />
                         </div>
 
@@ -154,8 +155,8 @@ export default function VinylCalculator() {
                             </div>
                             <input 
                                 type="range" min="0" max="200" step="10"
-                                value={weedingDifficulty} onChange={(e) => setWeedingDifficulty(Number(e.target.value))}
-                                className="w-full h-2 bg-slate-100 rounded-lg appearance-none cursor-pointer accent-amber-500"
+                                value={weedingDifficulty} onChange={(e) => setWeedingDifficulty(Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500"
                             />
                         </div>
                     </div>
@@ -164,8 +165,8 @@ export default function VinylCalculator() {
                         <div className="space-y-2">
                             <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Custom Rate ($/sq in)</label>
                             <input 
-                                type="number" step="0.01" value={rate} onChange={(e) => setRate(Number(e.target.value))}
-                                className="w-full bg-slate-50 border border-slate-100 rounded-2xl px-5 py-4 font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                type="number" min="0" step="0.01" value={rate} onChange={(e) => setRate(Math.max(0, Number(e.target.value) || 0))}
+                                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                             />
                             <p className="text-[9px] font-bold text-slate-400 italic">Range: ${PRESETS[mode].minRate} - ${PRESETS[mode].maxRate}</p>
                         </div>
@@ -174,15 +175,15 @@ export default function VinylCalculator() {
                             <div className="space-y-2">
                                 <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Setup Fee</label>
                                 <input 
-                                    type="number" value={setupFee} onChange={(e) => setSetupFee(Number(e.target.value))}
-                                    className="w-full bg-slate-50 border border-slate-100 rounded-2xl px-5 py-4 font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                    type="number" min="0" step="0.01" value={setupFee} onChange={(e) => setSetupFee(Math.max(0, Number(e.target.value) || 0))}
+                                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                             </div>
                             <div className="space-y-2">
                                 <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Min Charge</label>
                                 <input 
-                                    type="number" value={minCharge} onChange={(e) => setMinCharge(Number(e.target.value))}
-                                    className="w-full bg-slate-50 border border-slate-100 rounded-2xl px-5 py-4 font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                    type="number" min="0" step="0.01" value={minCharge} onChange={(e) => setMinCharge(Math.max(0, Number(e.target.value) || 0))}
+                                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                                 />
                             </div>
                         </div>
@@ -190,28 +191,28 @@ export default function VinylCalculator() {
                         <div className="space-y-2">
                             <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Quantity</label>
                             <input 
-                                type="number" value={quantity} onChange={(e) => setQuantity(Number(e.target.value))}
-                                className="w-full bg-slate-50 border border-slate-100 rounded-2xl px-5 py-4 font-black text-slate-900 outline-none focus:ring-2 focus:ring-blue-500"
+                                type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
+                                className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-black text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500"
                             />
                         </div>
                     </div>
                 </div>
 
                 {/* Quote Notes */}
-                <div className="bg-white rounded-[2.5rem] p-10 shadow-xl shadow-slate-200/50 border border-slate-100 space-y-4 no-print">
+                <div className="bg-white dark:bg-slate-900 rounded-[2.5rem] p-10 shadow-xl shadow-slate-200/50 dark:shadow-none border border-slate-100 dark:border-slate-800 space-y-4 no-print">
                     <label className="text-[11px] font-black text-slate-400 uppercase tracking-widest ml-1">Quote Notes (For Customer)</label>
                     <textarea 
                         value={quoteNotes}
                         onChange={(e) => setQuoteNotes(e.target.value)}
                         placeholder="Additional details about the material, finish, or installation..."
                         rows={4}
-                        className="w-full bg-slate-50 border border-slate-100 rounded-2xl px-5 py-4 font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500 transition-all resize-none"
+                        className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl px-5 py-4 font-bold text-slate-700 dark:text-slate-100 outline-none focus:ring-2 focus:ring-blue-500 transition-all resize-none"
                     />
                 </div>
             </div>
 
             {/* Results */}
-            <div className="bg-slate-900 rounded-[2.5rem] p-10 text-white shadow-2xl shadow-blue-200 flex flex-col justify-between h-fit lg:sticky lg:top-8">
+            <div className="bg-slate-900 dark:bg-slate-900 dark:border dark:border-slate-800 rounded-[2.5rem] p-10 text-white shadow-2xl shadow-blue-200 dark:shadow-none flex flex-col justify-between h-fit lg:sticky lg:top-8">
                 <div className="space-y-8">
                     <p className="text-[10px] font-black uppercase tracking-[0.3em] text-blue-400">RGC Pricing Engine</p>
                     
@@ -270,7 +271,7 @@ export default function VinylCalculator() {
               <header className="flex justify-between items-start border-b-4 border-black pb-8">
                   <div>
                       <h1 className="text-4xl font-black uppercase italic tracking-tighter">Production Quote</h1>
-                      <p className="text-slate-500 font-bold mt-1">Ref: {new Date().getTime().toString().slice(-6)}</p>
+                      <p className="text-slate-500 font-bold mt-1">Ref: {quoteRef}</p>
                   </div>
                   <div className="text-right">
                       <p className="text-2xl font-black italic">RGC SIGNS</p>
@@ -286,7 +287,7 @@ export default function VinylCalculator() {
                       </div>
                       <div>
                           <p className="text-[9px] font-black uppercase text-slate-400 tracking-widest mb-1">Dimensions</p>
-                          <p className="text-xl font-black italic">{width}" x {height}" ({calculation.sqIn.toFixed(1)} sq in)</p>
+                          <p className="text-xl font-black italic">{width}&Prime; x {height}&Prime; ({calculation.sqIn.toFixed(1)} sq in)</p>
                       </div>
                       <div>
                           <p className="text-[9px] font-black uppercase text-slate-400 tracking-widest mb-1">Quantity</p>
@@ -305,7 +306,7 @@ export default function VinylCalculator() {
               {quoteNotes && (
                   <div className="space-y-2 pt-8 border-t-2 border-slate-100">
                       <p className="text-[9px] font-black uppercase text-slate-400 tracking-widest">Additional Notes</p>
-                      <p className="text-lg font-bold text-slate-800 leading-relaxed whitespace-pre-wrap italic">"{quoteNotes}"</p>
+                      <p className="text-lg font-bold text-slate-800 leading-relaxed whitespace-pre-wrap italic">&ldquo;{quoteNotes}&rdquo;</p>
                   </div>
               )}
 

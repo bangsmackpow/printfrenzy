@@ -15,11 +15,11 @@ export default function RootLayout({
 
   return (
     <html lang="en">
-      <body className="bg-slate-50 text-slate-900 selection:bg-blue-100 selection:text-blue-900">
+      <body className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 selection:bg-blue-100 selection:text-blue-900">
         <Providers>
           {!isLoginPage && <Sidebar />}
 
-          <div className={`${!isLoginPage ? 'md:ml-64' : ''} min-h-screen`}>
+          <div className={`${!isLoginPage ? 'md:ml-64 pt-16 md:pt-0 print:ml-0 print:pt-0' : ''} min-h-screen`}>
             <main className="min-h-screen">
               {children}
             </main>
