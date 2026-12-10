@@ -39,7 +39,7 @@ Protecting the production data and team access:
 
 ### 🛠️ Tech Stack
 - **Framework**: Next.js 16.5.1 (Turbopack enabled)
-- **Runtime**: Cloudflare Workers via `@opennextjs/cloudflare` (see `feat/workers-migration` for Workers cutover)
+- **Runtime**: Cloudflare Workers via `@opennextjs/cloudflare`
 - **Database**: Cloudflare D1 (SQLite)
 - **Storage**: Cloudflare R2 (S3-compatible)
 - **Auth**: Auth.js v5 (`next-auth@5.0.0-beta.32`)
@@ -92,7 +92,6 @@ Protecting the production data and team access:
 - **Axiom Observability, Scalability & Cloudflare Workers Migration**: Edge-reliable `waitUntil`-backed Axiom logging (`log.batch()`, secret redaction, shared `sanitizeError()`, CSPRNG `PF-XXXX-XXXX` trace IDs, global client error boundary), right-sized thumbnails & batched shipping status lookup, and migration off `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers with patched `next@16.5.1` + `next-auth@5.0.0-beta.32` (emptying `.github/audit-allowlist.json`). See `STATUS.md` #39–41.
 
 ⏳ **In Progress / Next Phase**:
-- **Production Domain Cutover**: Set production secrets on the `printfrenzy` Worker (`wrangler secret put ...`) and move custom domain `printfrenzy.rusticgraphiccreations.com` from Pages to Workers before merging `feat/workers-migration` → `master`.
 - **Automated Tracking Push**: Automatically update Wix order status and tracking numbers after label purchase.
 - **Barcode Support**: Direct scanning of manifests to trigger movement through the production stages.
 - **Email Notifications**: Extend the notification system to send email alerts for critical stage transitions.
@@ -122,8 +121,7 @@ Add these secrets to the Cloudflare Worker via `wrangler secret put <NAME>` (or 
 ---
 
 ### 🔒 Security & Dependency Posture
-- Migrated from deprecated `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers on `feat/workers-migration`, upgrading `next` → `16.5.1` and `next-auth` → `5.0.0-beta.32` (`@auth/core@0.41.3+`).
-- [`.github/audit-allowlist.json`](./.github/audit-allowlist.json) is now empty (`allow: []`) and `npm audit --omit=dev --json | node .github/audit-gate.mjs` passes cleanly.
+- Migrated from deprecated `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers, upgrading `next` → `16.5.1` and `next-auth` → `5.0.0-beta.32` (`@auth/core@0.41.3+`).
+- [`.github/audit-allowlist.json`](./.github/audit-allowlist.json) is now empty (`allow: []`) and `npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes cleanly.
 - Application-level defense-in-depth remains active: `getCurrentUser()` live-role checks (revocation), per-route authorization, sanitized 500 responses with CSPRNG trace IDs, and fail-closed rate limiting.
-- **The fix** is migrating the deploy target off next-on-pages to **OpenNext or vinext on Workers**, then bumping to patched `next >=16.4.5` + `@auth/core >=0.41.3` and emptying the allowlist. Until then, treat the Next/Auth.js advisories as tracked risk.
 

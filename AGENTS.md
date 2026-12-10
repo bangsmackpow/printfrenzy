@@ -15,7 +15,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - **SQL**: Parameterized queries exclusively — no string interpolation
 - **Observability**: Structured event streaming to Axiom via `src/utils/logger.ts` (`waitUntil`-backed non-blocking dispatch, `log.batch()`, `AbortSignal.timeout(2500)`, secret redaction, unified `userEmail` + `env`/`commit` tags) + global client error capture (`clientLogger.ts` + `src/app/error.tsx` → `/api/telemetry`).
 - **Auth freshness**: `getCurrentUser()` (`src/utils/session.ts`) re-reads role from D1 on every privileged request (admin/orders/shipping-purchase) — JWT role is a hint only; deleted/demoted accounts are revoked immediately. Adds one indexed `users.email` read per authed request (accepted).
-- **Hosting / runtime**: Deployed on **Cloudflare Workers** via `@opennextjs/cloudflare@1.20.20` (`open-next.config.ts`, `wrangler.toml` pointing at `.open-next/worker.js` and `.open-next/assets`), running patched `next@16.5.1` + `next-auth@5.0.0-beta.32`. Cloudflare bindings (`DB`, `BUCKET`) are accessed via async `getCloudflareContext()` helpers in `src/utils/cloudflare.ts` (`getDB()`, `getBucket()`). *(Note: during zero-downtime migration on `feat/workers-migration`, `master` still serves the live Cloudflare Pages site until Worker secrets & custom domain cutover are complete.)*
+- **Hosting / runtime**: Deployed on **Cloudflare Workers** via `@opennextjs/cloudflare@1.20.20` (`open-next.config.ts`, `wrangler.toml` pointing at `.open-next/worker.js` and `.open-next/assets`), running patched `next@16.5.1` + `next-auth@5.0.0-beta.32`. Cloudflare bindings (`DB`, `BUCKET`) are accessed via async `getCloudflareContext()` helpers in `src/utils/cloudflare.ts` (`getDB()`, `getBucket()`).
 
 ## Security Requirements
 
@@ -25,7 +25,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - Shipping: Address validation via Shippo API before rate fetching — rejects invalid addresses, auto-corrects when USPS provides fixes
 - Bulk status cap: 500 orders max per operation
 - CSV limits: 5MB / 10k records max
-- CI: blocking production-deps critical audit via `npm audit --omit=dev --json | node .github/audit-gate.mjs` passes with an **empty** `.github/audit-allowlist.json` (`allow: []`) now that `next@16.5.1` and `next-auth@5.0.0-beta.32` run on Workers. A separate non-blocking full-tree `npm audit --audit-level=critical` runs informationally.
+- CI: blocking production-deps critical audit via `npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes with an **empty** `.github/audit-allowlist.json` (`allow: []`) now that `next@16.5.1` and `next-auth@5.0.0-beta.32` run on Workers. A separate non-blocking full-tree `npm audit --audit-level=critical` runs informationally.
 ## UI Conventions
 
 - Tailwind CSS with `font-black`, uppercase tracking

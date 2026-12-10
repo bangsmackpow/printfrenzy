@@ -1,10 +1,10 @@
 # Project Status - PrintFrenzy
 
-### 41. 🚀 Phase 3 — Cloudflare Workers Migration (`@opennextjs/cloudflare`) & Zero-Allowlist Security Audit (`feat/workers-migration`)
+### 41. 🚀 Phase 3 — Cloudflare Workers Migration (`@opennextjs/cloudflare`) & Zero-Allowlist Security Audit (Live on Workers)
 - **Cloudflare Workers Runtime (`@opennextjs/cloudflare@1.20.20`)**: Removed deprecated `@cloudflare/next-on-pages`, created `open-next.config.ts` and `src/utils/cloudflare.ts` (`getCloudflareEnv()`, `getDB()`, `getBucket()` via `getCloudflareContext({ async: true })`), updated `wrangler.toml` (`main = ".open-next/worker.js"`, `[assets]`, `nodejs_compat`, `global_fetch_strictly_public`, `[observability]`, D1 + R2 bindings), wired `initOpenNextCloudflareForDev()` for dev in `next.config.ts`, updated `package.json` scripts (`build:worker`, `preview`, `deploy`), and removed `runtime = 'edge'` across API routes / pages.
 - **Patched Framework & Auth Upgrades**: Upgraded `next` `16.2.6 → 16.5.1`, `eslint-config-next` `16.1.7 → 16.5.1`, and `next-auth` `5.0.0-beta.31 → 5.0.0-beta.32` (fixing the 6 newly surfaced React 19 `set-state-in-effect` lint checks cleanly).
 - **Security Audit Gate Clean**: Emptied `.github/audit-allowlist.json` (`allow: []`) — `npm audit --omit=dev --json | node .github/audit-gate.mjs` now passes with **0 allowlisted or open critical advisories**.
-- **Cutover Strategy**: Zero-downtime Worker preview deployed on `feat/workers-migration`; live `printfrenzy.rusticgraphiccreations.com` Pages deployment on `master` remains untouched until Worker secrets are populated and custom domain is swapped.
+- **Cutover & CI/Config Hardening**: Merged to `master` with all 11 Worker secrets configured, remote D1 migration `0005` applied, `.github/workflows/worker-ci.yml` and `.github/workflows/deploy-worker.yml` added, `security-scan.yml` updated (`aquasecurity/trivy-action@0.35.0`, Node 22, `--audit-level=critical`), and `NEXT_PUBLIC_R2_PUBLIC_URL` fallback added in `src/utils/config.ts`.
 - **Verification**: `npx tsc --noEmit`, `npm run lint` (0 errors / 0 warnings), `npm run build:worker` (`opennextjs-cloudflare build`), and `npm audit --omit=dev --json | node .github/audit-gate.mjs` all exited `0`.
 
 ---
