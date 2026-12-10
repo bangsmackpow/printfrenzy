@@ -84,6 +84,7 @@ export const config = {
     '/',
     '/dashboard',
     '/orders/:path*',
+    '/shipping',
     '/admin/:path*',
     '/import',
     '/settings',

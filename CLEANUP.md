@@ -28,7 +28,7 @@ An audit of the codebase identified 10 items (~900+ lines of unnecessary code, 8
 | 5 | Deleted `src/app/admin/reports/page.tsx` | ✅ |
 | 6 | Deleted `src/app/api/user/theme/route.ts` + removed fetch call from `ThemeContext.tsx` | ✅ |
 | 7 | Simplified `ThemeContext.tsx`, `globals.css`, and `Sidebar.tsx` to Light/Dark only (removed Polarized themes) | ✅ |
-| 8 | Deleted `src/app/shipping/page.tsx` + removed "Shipping Tool" nav link from `Sidebar.tsx` | ✅ |
+| 8 | Deleted `src/app/shipping/page.tsx` + removed "Shipping Tool" nav link from `Sidebar.tsx` | ✅ *(Later restored & hardened at `/shipping` for standalone dispatch)* |
 
 All deletions pass `next build` cleanly.
 

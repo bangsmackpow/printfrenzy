@@ -1,5 +1,11 @@
 # Project Status - PrintFrenzy
 
+### 43. 📦 Standalone Shipping Tool Restored & Hardened (`/shipping`)
+- Restored `/shipping` (`src/app/shipping/page.tsx`) and the **Shipping Tool** link in `src/components/Sidebar.tsx`, protected via `/shipping` in `src/middleware.ts`.
+- Upgraded the standalone Shipping Tool with full Light & Dark mode styling, client-side shipment filtering, UTC timestamp formatting (`formatLocalDateTime`), stale-rate invalidation on field edits, explicit order/reference validation + one-click `MANUAL-YYYYMMDD-XXXX` generator, USPS validation warnings & standardized address display, 2-step purchase confirmation, and unmount-safe clipboard timers.
+
+---
+
 ### 42. 🛡️ P0–P3 Production Hardening, Scaling, Scheduled Maintenance & Legacy Pages Retirement (Live on Workers)
 - **Cloudflare Workers Config & Scheduled Maintenance (`wrangler.toml`, `custom-worker.mjs`, `src/utils/maintenance.ts`)**: Running on Cloudflare Workers Paid plan (`https://printfrenzy.curtislamasters.workers.dev`, `workers_dev = true`, `preview_urls = false`) with `r2.dev` storage, Smart Placement (`[placement] mode = "smart"`), `[version_metadata]` (`CF_VERSION_METADATA`) for deployment commit tagging in Axiom, `head_sampling_rate = 0.1` for Workers Logs, and a daily `0 4 * * *` UTC Cron trigger that prunes expired D1 transient tables (`rate_limits`, `shipment_locks`, `app_locks`, `webhook_events`, old `notifications`) and sweeps >48h unreferenced R2 `uploads/` orphans fail-safely. `src/middleware.ts` is intentionally kept (OpenNext marks Node.js `proxy.ts` experimental).
 - **Schema Migrations `0006` & `0007` (`migrations/0006_hardening_and_indexes.sql`, `migrations/0007_maintenance_and_sync_lock.sql`)**: Added `users.token_version`, `UNIQUE` `idx_users_email_lower`, `webhook_events`, `app_locks`, and 8 new query indexes (including composite `idx_orders_status_order_number` for active-queue loading).

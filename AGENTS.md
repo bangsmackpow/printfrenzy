@@ -117,6 +117,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/app/orders/print/page.tsx` — order sheets, 2x2 quadrants, packing slip layout
 - `src/app/orders/new/page.tsx` — manual order form with 4-image upload (**supports PDF**)
 - `src/app/orders/[id]/edit/page.tsx` — full order modification (**supports PDF**)
+- `src/app/shipping/page.tsx` — standalone **Shipping Tool** (shipment history table + ad-hoc USPS label purchase with 2-step confirmation)
 - `src/app/vinyl-calculator/page.tsx` — RGC vinyl pricing engine & print-to-PDF customer quote generator
 - `src/app/settings/page.tsx` — self-service password change
 - `src/app/admin/audit/page.tsx` — Command Center with filterable audit log table, quick-intelligence filters, and Production Velocity widget

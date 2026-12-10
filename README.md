@@ -58,7 +58,7 @@ Protecting the production data and team access:
 - **Production Queue**: Dashboard built with item grouping for multi-item Wix orders.
 - **Command Center**: Audit log with intelligence filters and production velocity stats.
 - **Production Print Manifest**: A dedicated sidebar tab for generating global, high-resolution print manifests for all orders in the "PRINTING" stage.
-- **USPS Shipping**: Shipping label generation and tracking via Shippo API, embedded inline on the Order Details page. Ensures sender contact compliance and hides postage price on labels.
+- **USPS Shipping**: Shipping label generation and tracking via Shippo API — both embedded inline on the Order Details page and available standalone via **Shipping Tool** (`/shipping`, shipment history + ad-hoc label creation). Ensures sender contact compliance and hides postage price on labels.
 - **Wix Direct API Sync**: Real-time synchronization of paid orders directly into the production queue without manual processing. Cursor-based pagination (50/page, max 5 pages).
 - **Wix Webhook Integration**: Real-time order ingestion via `/api/webhooks/wix` with HMAC-SHA256 signature verification. No manual sync needed.
 - **R2 Integration**: Secure browser-to-bucket uploads for manual designs. Custom R2-hosted placeholder SVG for orders without artwork.
