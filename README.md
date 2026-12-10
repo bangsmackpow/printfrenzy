@@ -17,7 +17,7 @@ The goal of this application is to minimize the "clicks-to-print" ratio:
 
 ### 🔔 Live Notifications
 - **Stage Subscriptions**: Subscribe to any production stage (RECEIVED → COMPLETED) and get instant popup notifications when someone moves an order into your watched stage.
-- **Polling-Based**: Checks for new notifications every 10 seconds — no WebSocket infrastructure needed.
+- **Polling-Based**: Checks for new notifications every 30 seconds (`after_id` cursor) — no WebSocket infrastructure needed.
 - **Click-to-Navigate**: Click any notification toast to jump directly to that order's new stage in the queue.
 
 ### 📋 Audit Log & Command Center
@@ -51,8 +51,8 @@ Protecting the production data and team access:
 
 ### 📅 Current Development Progress
 ✅ **Completed**:
-- **Database Schema**: Unified tables for `users`, `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, and `rate_limits`. Orders support up to 4 images (`image_url` through `image_url4`) plus per-item priority (`is_priority`, `priority_by`, `priority_at`, `priority_note`); batch-level priority lives in `batch_priorities` (keyed by `order_number`).
-- **Auth Engine**: Switched to `next-auth` (Auth.js v5, `5.0.0-beta.31` / `@auth/core@0.41.2`) to support Next.js 16 on the Edge.
+- **Database Schema**: Unified tables for `users` (with `token_version`), `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `app_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, `webhook_events`, and `rate_limits`. Orders support up to 4 images (`image_url` through `image_url4`) plus per-item priority (`is_priority`, `priority_by`, `priority_at`, `priority_note`); batch-level priority lives in `batch_priorities` (keyed by `order_number`).
+- **Auth Engine**: `next-auth` (Auth.js v5, `5.0.0-beta.32` / `@auth/core@0.41.3`) on Cloudflare Workers with 7-day JWT sessions, `token_version` instant revocation, and same-origin CSRF protection.
 - **Production Queue**: Dashboard built with item grouping for multi-item Wix orders.
 - **Command Center**: Audit log with intelligence filters and production velocity stats.
 - **Production Print Manifest**: A dedicated sidebar tab for generating global, high-resolution print manifests for all orders in the "PRINTING" stage.

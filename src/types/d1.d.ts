@@ -18,8 +18,21 @@ interface D1Database {
   batch: (statements: D1PreparedStatement[]) => Promise<unknown[]>;
 }
 
+interface R2Object {
+  key: string;
+  size: number;
+  uploaded?: Date;
+}
+
+interface R2Objects {
+  objects: R2Object[];
+  truncated: boolean;
+  cursor?: string;
+}
+
 interface R2Bucket {
   put: (key: string, value: ArrayBuffer | string | ReadableStream, options?: { httpMetadata?: { contentType?: string; cacheControl?: string; contentDisposition?: string } }) => Promise<void>;
   get: (key: string) => Promise<{ text: () => Promise<string>, arrayBuffer: () => Promise<ArrayBuffer> } | null>;
   delete: (keys: string | string[]) => Promise<void>;
+  list: (options?: { prefix?: string; limit?: number; cursor?: string }) => Promise<R2Objects>;
 }

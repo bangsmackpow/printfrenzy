@@ -10,6 +10,7 @@ const REFRESH_OPTIONS = [
   { value: 'disabled', label: 'Off' },
 ];
 const VISIBILITY_COOLDOWN_MS = 10_000;
+const LAST_VIS_REFRESH_KEY = 'pf_queue_last_vis_refresh';
 
 const refreshListeners = new Set<() => void>();
 
@@ -89,9 +90,15 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
         return;
       }
       if (remaining <= 1) {
+        const now = Date.now();
         remaining = seconds;
         setCountdown(seconds);
-        lastVisibilityRefreshRef.current = Date.now();
+        lastVisibilityRefreshRef.current = now;
+        try {
+          localStorage.setItem(LAST_VIS_REFRESH_KEY, String(now));
+        } catch {
+          // ignore storage errors
+        }
         onRefreshRef.current();
       } else {
         remaining -= 1;
@@ -102,8 +109,20 @@ export function AutoRefreshControl({ onRefresh }: AutoRefreshControlProps) {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         const now = Date.now();
-        if (now - lastVisibilityRefreshRef.current >= VISIBILITY_COOLDOWN_MS) {
+        let sharedLast = 0;
+        try {
+          sharedLast = Number(localStorage.getItem(LAST_VIS_REFRESH_KEY) || '0') || 0;
+        } catch {
+          // ignore storage errors
+        }
+        const effectiveLast = Math.max(lastVisibilityRefreshRef.current, sharedLast);
+        if (now - effectiveLast >= VISIBILITY_COOLDOWN_MS) {
           lastVisibilityRefreshRef.current = now;
+          try {
+            localStorage.setItem(LAST_VIS_REFRESH_KEY, String(now));
+          } catch {
+            // ignore storage errors
+          }
           remaining = seconds;
           setCountdown(seconds);
           onRefreshRef.current();

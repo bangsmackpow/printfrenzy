@@ -248,19 +248,34 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
       return NextResponse.json(result);
     }
 
-    const results = await db.prepare(
-      `SELECT o.id, o.order_number, o.customer_name, o.product_name, o.variant, o.quantity,
+    const scope = searchParams.get('scope');
+    const orderCols = `o.id, o.order_number, o.customer_name, o.product_name, o.variant, o.quantity,
               o.image_url, o.image_url2, o.image_url3, o.image_url4, o.status, o.created_at,
               o.notes, o.print_name, o.is_priority, o.priority_by, o.priority_at, o.priority_note,
               COALESCE(bp.is_priority, 0) AS batch_is_priority,
               bp.priority_by AS batch_priority_by,
               bp.priority_at AS batch_priority_at,
-              bp.priority_note AS batch_priority_note
-       FROM orders o
-       LEFT JOIN batch_priorities bp ON bp.order_number = o.order_number
-       ORDER BY o.created_at DESC
-       LIMIT 2000`
-    ).all();
+              bp.priority_note AS batch_priority_note`;
+
+    const results = scope === 'active'
+      ? await db.prepare(
+          `SELECT ${orderCols}
+           FROM orders o
+           LEFT JOIN batch_priorities bp ON bp.order_number = o.order_number
+           WHERE o.order_number IN (
+             SELECT DISTINCT order_number FROM orders
+             WHERE status NOT IN ('COMPLETED', 'ARCHIVED')
+           )
+           ORDER BY o.created_at DESC
+           LIMIT 1000`
+        ).all()
+      : await db.prepare(
+          `SELECT ${orderCols}
+           FROM orders o
+           LEFT JOIN batch_priorities bp ON bp.order_number = o.order_number
+           ORDER BY o.created_at DESC
+           LIMIT 2000`
+        ).all();
     return NextResponse.json(results.results);
   } catch (e: unknown) {
     return sanitizeError(e, { slug, userEmail: user.email });
@@ -765,99 +780,115 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
         return NextResponse.json({ error: "Missing Wix environment variables" }, { status: 500 });
       }
 
-      await log.info("Wix API Sync started", { userEmail });
-      let addedCount = 0;
-      let skippedCount = 0;
-      let cursor: string | null = null;
-      const maxPages = 5;
-      let pageCount = 0;
-
-      while (pageCount < maxPages) {
-        const paging: Record<string, unknown> = { limit: 50 };
-        if (cursor) paging.cursor = cursor;
-
-        const wRes = await fetch('https://www.wixapis.com/stores/v2/orders/query', {
-          method: 'POST',
-          headers: {
-            'Authorization': WIX_API_KEY,
-            'wix-site-id': WIX_SITE_ID,
-            'Content-Type': 'application/json'
-          },
-          signal: AbortSignal.timeout(15_000),
-          body: JSON.stringify({
-            query: {
-              filter: { "status": "PAID" },
-              sort: [{ "field": "number", "order": "DESC" }],
-              paging
-            }
-          })
-        });
-
-        if (!wRes.ok) {
-          const errText = await wRes.text();
-          await log.error("Wix API returned error", { status: wRes.status, body: errText.slice(0, 500), userEmail });
-          return NextResponse.json({ error: "Failed to sync with Wix" }, { status: 502 });
+      const syncLockToken = crypto.randomUUID();
+      await db.prepare("DELETE FROM app_locks WHERE lock_key = 'wix_sync' AND created_at < datetime('now', '-120 seconds')").run();
+      try {
+        await db.prepare("INSERT INTO app_locks (lock_key, lock_token) VALUES ('wix_sync', ?)").bind(syncLockToken).run();
+      } catch (lockErr: unknown) {
+        const lockMsg = lockErr instanceof Error ? lockErr.message : String(lockErr);
+        if (/UNIQUE|PRIMARY KEY/i.test(lockMsg)) {
+          return NextResponse.json({ error: "A Wix sync is already in progress. Please wait a moment." }, { status: 409 });
         }
-
-        const data = await wRes.json();
-        const orders = data.orders || [];
-        const orderNumbers = orders
-          .map((o: { number?: unknown; _id?: string }) => (o.number ?? o._id)?.toString() || null)
-          .filter(Boolean) as string[];
-        const existingKeys = await loadExistingKeys(db, orderNumbers);
-        const seenKeys = new Set(existingKeys);
-        const pageInserts: D1PreparedStatement[] = [];
-
-        for (const order of orders) {
-          const orderNumber = (order.number ?? order._id ?? 'UNKNOWN').toString().slice(0, MAX_ORDER_NUM_LEN);
-          const contactName = [
-            order.billingInfo?.contactDetails?.firstName,
-            order.billingInfo?.contactDetails?.lastName,
-          ].filter(Boolean).join(' ').trim();
-          const customerName = (
-            order.billingInfo?.address?.fullName ||
-            contactName ||
-            "Unknown"
-          ).toUpperCase().slice(0, MAX_NAME_LEN);
-
-          for (const item of (order.lineItems || [])) {
-            const productName = (item.name || "Product").toUpperCase().slice(0, MAX_NAME_LEN);
-            const variant = (item.description || "").trim().toUpperCase().slice(0, MAX_TEXT_LEN);
-            const imageUrl = typeof item.image === 'string' && isAllowedImageUrl(item.image) ? item.image.trim() : null;
-            const qty = clampQty(item.quantity);
-            const orderedAt = order._createdDate || new Date().toISOString();
-
-            const dedupKey = buildDedupKey(orderNumber, customerName, productName, variant, qty);
-            if (seenKeys.has(dedupKey)) {
-              skippedCount++;
-              continue;
-            }
-            seenKeys.add(dedupKey);
-
-            if (imageUrl) {
-              pageInserts.push(
-                db.prepare("INSERT INTO orders (id, order_number, source_order_number, customer_name, product_name, variant, image_url, ordered_at, quantity, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED')")
-                  .bind(crypto.randomUUID(), orderNumber, orderNumber, customerName, productName, variant, imageUrl, orderedAt, qty)
-              );
-              addedCount++;
-            } else {
-              skippedCount++;
-            }
-          }
-        }
-
-        for (let i = 0; i < pageInserts.length; i += 100) {
-          await db.batch(pageInserts.slice(i, i + 100));
-        }
-
-        pageCount++;
-        const pagingMetadata = data.pagingMetadata;
-        cursor = pagingMetadata?.next || null;
-        if (!cursor) break;
+        throw lockErr;
       }
 
-      await log.info("Wix API Sync successful", { userEmail, added: addedCount, skipped: skippedCount, pages: pageCount });
-      return NextResponse.json({ success: true, added: addedCount, skipped: skippedCount, pages: pageCount });
+      try {
+        await log.info("Wix API Sync started", { userEmail });
+        let addedCount = 0;
+        let skippedCount = 0;
+        let cursor: string | null = null;
+        const maxPages = 5;
+        let pageCount = 0;
+
+        while (pageCount < maxPages) {
+          const paging: Record<string, unknown> = { limit: 50 };
+          if (cursor) paging.cursor = cursor;
+
+          const wRes = await fetch('https://www.wixapis.com/stores/v2/orders/query', {
+            method: 'POST',
+            headers: {
+              'Authorization': WIX_API_KEY,
+              'wix-site-id': WIX_SITE_ID,
+              'Content-Type': 'application/json'
+            },
+            signal: AbortSignal.timeout(15_000),
+            body: JSON.stringify({
+              query: {
+                filter: { "status": "PAID" },
+                sort: [{ "field": "number", "order": "DESC" }],
+                paging
+              }
+            })
+          });
+
+          if (!wRes.ok) {
+            const errText = await wRes.text();
+            await log.error("Wix API returned error", { status: wRes.status, body: errText.slice(0, 500), userEmail });
+            return NextResponse.json({ error: "Failed to sync with Wix" }, { status: 502 });
+          }
+
+          const data = await wRes.json();
+          const orders = data.orders || [];
+          const orderNumbers = orders
+            .map((o: { number?: unknown; _id?: string }) => (o.number ?? o._id)?.toString() || null)
+            .filter(Boolean) as string[];
+          const existingKeys = await loadExistingKeys(db, orderNumbers);
+          const seenKeys = new Set(existingKeys);
+          const pageInserts: D1PreparedStatement[] = [];
+
+          for (const order of orders) {
+            const orderNumber = (order.number ?? order._id ?? 'UNKNOWN').toString().slice(0, MAX_ORDER_NUM_LEN);
+            const contactName = [
+              order.billingInfo?.contactDetails?.firstName,
+              order.billingInfo?.contactDetails?.lastName,
+            ].filter(Boolean).join(' ').trim();
+            const customerName = (
+              order.billingInfo?.address?.fullName ||
+              contactName ||
+              "Unknown"
+            ).toUpperCase().slice(0, MAX_NAME_LEN);
+
+            for (const item of (order.lineItems || [])) {
+              const productName = (item.name || "Product").toUpperCase().slice(0, MAX_NAME_LEN);
+              const variant = (item.description || "").trim().toUpperCase().slice(0, MAX_TEXT_LEN);
+              const imageUrl = typeof item.image === 'string' && isAllowedImageUrl(item.image) ? item.image.trim() : null;
+              const qty = clampQty(item.quantity);
+              const orderedAt = order._createdDate || new Date().toISOString();
+
+              const dedupKey = buildDedupKey(orderNumber, customerName, productName, variant, qty);
+              if (seenKeys.has(dedupKey)) {
+                skippedCount++;
+                continue;
+              }
+              seenKeys.add(dedupKey);
+
+              if (imageUrl) {
+                pageInserts.push(
+                  db.prepare("INSERT INTO orders (id, order_number, source_order_number, customer_name, product_name, variant, image_url, ordered_at, quantity, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED')")
+                    .bind(crypto.randomUUID(), orderNumber, orderNumber, customerName, productName, variant, imageUrl, orderedAt, qty)
+                );
+                addedCount++;
+              } else {
+                skippedCount++;
+              }
+            }
+          }
+
+          for (let i = 0; i < pageInserts.length; i += 100) {
+            await db.batch(pageInserts.slice(i, i + 100));
+          }
+
+          pageCount++;
+          const pagingMetadata = data.pagingMetadata;
+          cursor = pagingMetadata?.next || null;
+          if (!cursor) break;
+        }
+
+        await log.info("Wix API Sync successful", { userEmail, added: addedCount, skipped: skippedCount, pages: pageCount });
+        return NextResponse.json({ success: true, added: addedCount, skipped: skippedCount, pages: pageCount });
+      } finally {
+        await db.prepare("DELETE FROM app_locks WHERE lock_key = 'wix_sync' AND lock_token = ?").bind(syncLockToken).run().catch(() => {});
+      }
     }
 
     if (slug?.[0] === 'manual') {

@@ -44,6 +44,8 @@ export interface Order {
 }
 
 const STAGES: OrderStatus[] = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'];
+const ACTIVE_STAGES: ReadonlySet<OrderStatus | 'ALL'> = new Set(['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION']);
+const BATCH_PAGE_SIZE = 25;
 
 function DashboardContent() {
   const { data: session, status: authStatus } = useSession();
@@ -56,6 +58,7 @@ function DashboardContent() {
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [filter, setFilter] = useState<OrderStatus | 'ALL'>('RECEIVED');
+  const [visibleBatches, setVisibleBatches] = useState(BATCH_PAGE_SIZE);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lightboxState, setLightboxState] = useState<{ images: string[]; initialIndex: number } | null>(null);
   const [detailItem, setDetailItem] = useState<Order | null>(null);
@@ -65,6 +68,8 @@ function DashboardContent() {
   const fetchAbortRef = useRef<AbortController | null>(null);
   const fetchSeqRef = useRef(0);
   const mutationStampRef = useRef(0);
+  const filterRef = useRef<OrderStatus | 'ALL'>('RECEIVED');
+  const loadedScopeRef = useRef<'active' | 'all'>('active');
 
   const toggleSubscription = async (stage: OrderStatus) => {
     const isSubscribed = subscriptions.includes(stage);
@@ -87,27 +92,24 @@ function DashboardContent() {
     }
   };
 
-  const handleNotificationClick = useCallback((notification: { to_stage: string }) => {
-    if (STAGES.includes(notification.to_stage as OrderStatus)) {
-      setFilter(notification.to_stage as OrderStatus);
-    }
-  }, []);
-
-  const fetchItems = useCallback(async (silent = false) => {
+  const fetchItems = useCallback(async (silent = false, scopeOverride?: 'active' | 'all') => {
     fetchAbortRef.current?.abort();
     const controller = new AbortController();
     fetchAbortRef.current = controller;
     const seq = ++fetchSeqRef.current;
     const startedMutationStamp = mutationStampRef.current;
+    const targetScope = scopeOverride ?? (ACTIVE_STAGES.has(filterRef.current) ? 'active' : 'all');
 
     if (!silent) setLoading(true);
     try {
-      const res = await fetch('/api/orders', { signal: controller.signal });
+      const endpoint = targetScope === 'active' ? '/api/orders?scope=active' : '/api/orders';
+      const res = await fetch(endpoint, { signal: controller.signal });
       if (seq !== fetchSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
         // Discard stale background refresh if a mutation happened while the GET was in flight.
         if (silent && mutationStampRef.current !== startedMutationStamp) return;
+        loadedScopeRef.current = targetScope;
         setItems(data);
         setActionError(null);
       } else if (res.status === 401) {
@@ -123,6 +125,22 @@ function DashboardContent() {
       if (!silent && seq === fetchSeqRef.current) setLoading(false);
     }
   }, []);
+
+  const handleStageSelect = useCallback((nextFilter: OrderStatus | 'ALL') => {
+    filterRef.current = nextFilter;
+    setFilter(nextFilter);
+    setSelectedIds([]);
+    setVisibleBatches(BATCH_PAGE_SIZE);
+    if (!ACTIVE_STAGES.has(nextFilter) && loadedScopeRef.current !== 'all') {
+      void fetchItems(false, 'all');
+    }
+  }, [fetchItems]);
+
+  const handleNotificationClick = useCallback((notification: { to_stage: string }) => {
+    if (STAGES.includes(notification.to_stage as OrderStatus)) {
+      handleStageSelect(notification.to_stage as OrderStatus);
+    }
+  }, [handleStageSelect]);
 
   const handleSync = async () => {
     setSyncing(true);
@@ -155,12 +173,14 @@ function DashboardContent() {
     let ignore = false;
     (async () => {
       try {
+        const initialScope = ACTIVE_STAGES.has(filterRef.current) ? 'active' : 'all';
         const [ordersRes, subsRes] = await Promise.all([
-          fetch('/api/orders'),
+          fetch(initialScope === 'active' ? '/api/orders?scope=active' : '/api/orders'),
           fetch('/api/notifications/subscribe'),
         ]);
         if (!ignore) {
           if (ordersRes.ok) {
+            loadedScopeRef.current = initialScope;
             setItems(await ordersRes.json());
             setActionError(null);
           } else {
@@ -475,7 +495,7 @@ function DashboardContent() {
                 {(['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED', 'ALL'] as const).map((s) => (
                     <button
                         key={s}
-                        onClick={() => { setFilter(s); setSelectedIds([]); }}
+                        onClick={() => handleStageSelect(s)}
                         className={`px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${
                             filter === s
                               ? 'bg-slate-900 dark:bg-blue-600 text-white shadow-lg'
@@ -548,7 +568,7 @@ function DashboardContent() {
       )}
 
       {selectedIds.length > 0 && (
-        <div className="fixed bottom-6 left-4 right-4 md:left-[calc(50%+8rem)] md:right-auto md:-translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-4 rounded-[2rem] shadow-2xl flex flex-wrap items-center justify-center gap-4 border border-white/10 backdrop-blur-xl animate-in slide-in-from-bottom-10">
+        <div className="fixed bottom-6 left-4 right-4 md:left-[calc(50%+8rem)] md:right-auto md:-translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-4 rounded-[2rem] shadow-2xl flex flex-wrap items-center justify-center gap-4 border border-white/10 backdrop-blur-xl">
           <div className="flex items-center gap-3 md:border-r md:border-white/10 md:pr-6">
             <span className="h-8 w-8 bg-blue-600 rounded-full flex items-center justify-center font-black text-xs">{selectedIds.length}</span>
             <p className="text-[10px] font-black uppercase tracking-widest">Selected</p>
@@ -583,7 +603,7 @@ function DashboardContent() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-16">
-          {orderedGroups.map(({ orderNum, rows: stageItems }) => {
+          {orderedGroups.slice(0, visibleBatches).map(({ orderNum, rows: stageItems }) => {
             const groupIds = stageItems.map(i => i.id);
             const isGroupSelected = groupIds.every(id => selectedIds.includes(id));
             const batchPriority = !!stageItems[0]?.batch_is_priority;
@@ -726,6 +746,7 @@ function DashboardContent() {
                                   src={getPrinterQualityImage(item.image_url)} 
                                   alt={item.product_name} 
                                   fill 
+                                  loading="lazy"
                                   className="object-contain p-6 group-hover:scale-110 transition-transform duration-700 ease-out"
                                   unoptimized
                                 />
@@ -748,6 +769,7 @@ function DashboardContent() {
                                       src={getPrinterQualityImage(img)} 
                                       alt={`${item.product_name} ${idx + 1}`} 
                                       fill 
+                                      loading="lazy"
                                       className="object-contain p-1"
                                       unoptimized
                                     />
@@ -859,6 +881,24 @@ function DashboardContent() {
               </section>
             );
           })}
+          {orderedGroups.length > visibleBatches && (
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
+              <button
+                type="button"
+                onClick={() => setVisibleBatches((n) => n + BATCH_PAGE_SIZE)}
+                className="px-6 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:border-blue-300 hover:text-blue-600 transition-all shadow-sm"
+              >
+                Show More Batches ({orderedGroups.length - visibleBatches} remaining)
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisibleBatches(orderedGroups.length)}
+                className="px-5 py-3 bg-slate-900 dark:bg-blue-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-blue-600 transition-all shadow-sm"
+              >
+                Show All ({orderedGroups.length})
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -1,5 +1,5 @@
 name = "printfrenzy"
-main = ".open-next/worker.js"
+main = "custom-worker.mjs"
 compatibility_date = "2026-09-11" # Keep current; see https://developers.cloudflare.com/workers/configuration/compatibility-dates/
 compatibility_flags = [ "nodejs_compat", "global_fetch_strictly_public" ]
 
@@ -16,6 +16,9 @@ binding = "ASSETS"
 [observability]
 enabled = true
 head_sampling_rate = 0.1
+
+[triggers]
+crons = ["0 4 * * *"]
 
 [[d1_databases]]
 binding = "DB"

@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS shipment_locks (
     PRIMARY KEY (order_number, customer_name)
 );
 
+-- Generic short-lived distributed lock table (e.g. Wix sync concurrency guard)
+CREATE TABLE IF NOT EXISTS app_locks (
+    lock_key TEXT PRIMARY KEY,
+    lock_token TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Batch-level priority flag. One row per order_number; independent of the
 -- per-item priority columns on orders. A batch is priority if this row says so
 -- OR any of its items is priority.
@@ -108,6 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_notifications_read_timestamp ON notifications (re
 CREATE INDEX IF NOT EXISTS idx_notification_subscriptions_stage ON notification_subscriptions (stage);
 
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
+CREATE INDEX IF NOT EXISTS idx_orders_status_order_number ON orders (status, order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders (order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_source_order_number ON orders (source_order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC);
