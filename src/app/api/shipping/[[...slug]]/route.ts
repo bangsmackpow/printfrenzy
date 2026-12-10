@@ -88,12 +88,29 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   if (slug?.[0] === 'status') {
     const orderNumber = searchParams.get('order_number');
     const customerName = searchParams.get('customer_name');
-    if (!orderNumber || !customerName) return NextResponse.json({ error: "Missing params" }, { status: 400 });
+    if (!orderNumber) return NextResponse.json({ error: "Missing order_number" }, { status: 400 });
 
     try {
-      const shipment = await db.prepare("SELECT tracking_number, label_url FROM shipments WHERE order_number = ? AND customer_name = ? ORDER BY created_at DESC LIMIT 1")
-        .bind(orderNumber, customerName).first();
-      return NextResponse.json({ shipment });
+      if (customerName) {
+        const shipment = await db.prepare("SELECT tracking_number, label_url FROM shipments WHERE order_number = ? AND customer_name = ? ORDER BY created_at DESC LIMIT 1")
+          .bind(orderNumber, customerName).first();
+        return NextResponse.json({ shipment });
+      }
+
+      const rows = await db.prepare(
+        "SELECT customer_name, tracking_number, label_url FROM shipments WHERE order_number = ? ORDER BY created_at DESC"
+      ).bind(orderNumber).all<{ customer_name: string; tracking_number: string | null; label_url: string | null }>();
+
+      const shipmentsByCustomer: Record<string, { tracking_number?: string; label_url?: string }> = {};
+      for (const row of rows.results || []) {
+        if (row.customer_name && !shipmentsByCustomer[row.customer_name]) {
+          shipmentsByCustomer[row.customer_name] = {
+            ...(row.tracking_number ? { tracking_number: row.tracking_number } : {}),
+            ...(row.label_url ? { label_url: row.label_url } : {}),
+          };
+        }
+      }
+      return NextResponse.json({ shipmentsByCustomer });
     } catch (e: unknown) {
       return sanitizeError(e, { user: user.email, orderNumber, customerName });
     }

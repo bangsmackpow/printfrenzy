@@ -22,9 +22,9 @@ export function getPrinterQualityImage(url: string, highRes = false): string {
   // 2. Adjust size for existing static URLs (including those from CSV exports)
   // We use a broader approach: if it has w_ or h_, we'll replace the entire sizing segment.
   if (finalUrl.includes('wixstatic.com')) {
-    const targetW = highRes ? 1500 : 1000;
-    const targetH = highRes ? 1500 : 1000;
-    const targetQ = highRes ? 100 : 95;
+    const targetW = highRes ? 1500 : 450;
+    const targetH = highRes ? 1500 : 450;
+    const targetQ = highRes ? 100 : 85;
     const newSegment = `fill/w_${targetW},h_${targetH},al_c,q_${targetQ}`;
 
     // Match and replace: /v1/anything_here/ and handle the case where it might be slightly different.

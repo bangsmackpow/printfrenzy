@@ -48,7 +48,15 @@ interface Rate {
     duration_terms: string;
 }
 
-function ShippingBlock({ orderNumber, customerName }: { orderNumber: string, customerName: string }) {
+function ShippingBlock({
+    orderNumber,
+    customerName,
+    initialShipment = null,
+}: {
+    orderNumber: string;
+    customerName: string;
+    initialShipment?: { tracking_number?: string; label_url?: string } | null;
+}) {
     const [loading, setLoading] = useState(false);
     const [address, setAddress] = useState({ 
         street: '', 
@@ -60,7 +68,8 @@ function ShippingBlock({ orderNumber, customerName }: { orderNumber: string, cus
         width: '11',
         height: '2'
     });
-    const [shipment, setShipment] = useState<{ tracking_number?: string, label_url?: string } | null>(null);
+    const [purchasedShipment, setPurchasedShipment] = useState<{ tracking_number?: string, label_url?: string } | null>(null);
+    const shipment = purchasedShipment ?? initialShipment;
     const [error, setError] = useState("");
     const [validationWarnings, setValidationWarnings] = useState<string[]>([]);
     const [correctedAddress, setCorrectedAddress] = useState<{ street: string; city: string; state: string; zip: string } | null>(null);
@@ -78,15 +87,6 @@ function ShippingBlock({ orderNumber, customerName }: { orderNumber: string, cus
             logClient.error('details_copy_label_failed', { error: err instanceof Error ? err.message : String(err) });
         }
     };
-
-    useEffect(() => {
-        fetch(`/api/shipping/status?order_number=${encodeURIComponent(orderNumber)}&customer_name=${encodeURIComponent(customerName)}`)
-            .then(res => res.json())
-            .then(data => {
-                if (data.shipment) setShipment(data.shipment);
-            })
-            .catch(() => {});
-    }, [orderNumber, customerName]);
 
     const handleGetRates = async () => {
         setError("");
@@ -156,7 +156,7 @@ function ShippingBlock({ orderNumber, customerName }: { orderNumber: string, cus
             });
             const data = await res.json();
             if (res.ok) {
-                setShipment(data);
+                setPurchasedShipment(data);
                 setRates([]);
             } else {
                 logClient.error('details_purchase_failed', { orderNumber, error: data.error, details: data.details });
@@ -337,6 +337,7 @@ function DetailContent() {
   const [globalNoteFeedback, setGlobalNoteFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [activeImageByItem, setActiveImageByItem] = useState<Record<string, number>>({});
+  const [shipmentsByCustomer, setShipmentsByCustomer] = useState<Record<string, { tracking_number?: string; label_url?: string }>>({});
   const [drafts, setDrafts] = useState<Record<string, { print_name?: string; notes?: string }>>({});
   const [itemSaveFeedback, setItemSaveFeedback] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -376,7 +377,10 @@ function DetailContent() {
         setLoading(true);
         setFetchError("");
         try {
-            const res = await fetch(`/api/orders/details?order_number=${encodeURIComponent(orderNumber)}`);
+            const [res, shipRes] = await Promise.all([
+                fetch(`/api/orders/details?order_number=${encodeURIComponent(orderNumber)}`),
+                fetch(`/api/shipping/status?order_number=${encodeURIComponent(orderNumber)}`),
+            ]);
             if (!ignore) {
                 if (res.ok) {
                     const data = await res.json();
@@ -386,6 +390,12 @@ function DetailContent() {
                     }
                 } else {
                     setFetchError("Could not load batch details.");
+                }
+                if (shipRes.ok) {
+                    const shipData = await shipRes.json().catch(() => ({}));
+                    if (shipData.shipmentsByCustomer && typeof shipData.shipmentsByCustomer === 'object') {
+                        setShipmentsByCustomer(shipData.shipmentsByCustomer);
+                    }
                 }
             }
         } catch (err) {
@@ -625,7 +635,11 @@ function DetailContent() {
                   </button>
               </div>
               
-              <ShippingBlock orderNumber={orderNumber || 'Unknown'} customerName={customer} />
+              <ShippingBlock
+                orderNumber={orderNumber || 'Unknown'}
+                customerName={customer}
+                initialShipment={shipmentsByCustomer[customer] ?? null}
+              />
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
                 {rows.map((row) => {

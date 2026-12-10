@@ -33,11 +33,13 @@ export default function CSVImport() {
   const [errorMessage, setErrorMessage] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(48);
 
   const resetFlow = () => {
     setStatus("idle");
     setPreviewRows(null);
     setSelected(new Set());
+    setVisibleCount(48);
     setResults(null);
     setErrorMessage("");
   };
@@ -126,6 +128,7 @@ export default function CSVImport() {
       if (res.ok) {
         const rows: PreviewRow[] = data.rows || [];
         setPreviewRows(rows);
+        setVisibleCount(48);
         setSelected(new Set(rows.filter(r => !r.duplicate).map(r => r.rowIndex)));
         setStatus("previewing");
       } else {
@@ -330,7 +333,7 @@ export default function CSVImport() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 max-h-[60vh] overflow-y-auto pr-2">
-                  {previewRows.map((row) => (
+                  {previewRows.slice(0, visibleCount).map((row) => (
                     <div
                       key={row.rowIndex}
                       onClick={() => !row.duplicate && toggleRow(row.rowIndex)}
@@ -406,6 +409,24 @@ export default function CSVImport() {
                     </div>
                   ))}
                 </div>
+                {previewRows.length > visibleCount && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((c) => c + 48)}
+                      className="px-5 py-2.5 bg-slate-900 dark:bg-blue-600 text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-blue-600 transition-all"
+                    >
+                      Show More ({previewRows.length - visibleCount} remaining)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount(previewRows.length)}
+                      className="px-4 py-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-[10px] font-black uppercase tracking-widest hover:border-blue-300 transition-all"
+                    >
+                      Show All ({previewRows.length})
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

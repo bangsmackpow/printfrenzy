@@ -246,7 +246,19 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   }
 
   try {
-    const results = await db.prepare("SELECT o.*, COALESCE(bp.is_priority, 0) AS batch_is_priority, bp.priority_by AS batch_priority_by, bp.priority_at AS batch_priority_at, bp.priority_note AS batch_priority_note FROM orders o LEFT JOIN batch_priorities bp ON bp.order_number = o.order_number ORDER BY o.created_at DESC").all();
+    const results = await db.prepare(
+      `SELECT o.id, o.order_number, o.customer_name, o.product_name, o.variant, o.quantity,
+              o.image_url, o.image_url2, o.image_url3, o.image_url4, o.status, o.created_at,
+              o.notes, o.print_name, o.is_priority, o.priority_by, o.priority_at, o.priority_note,
+              COALESCE(bp.is_priority, 0) AS batch_is_priority,
+              bp.priority_by AS batch_priority_by,
+              bp.priority_at AS batch_priority_at,
+              bp.priority_note AS batch_priority_note
+       FROM orders o
+       LEFT JOIN batch_priorities bp ON bp.order_number = o.order_number
+       ORDER BY o.created_at DESC
+       LIMIT 2000`
+    ).all();
     return NextResponse.json(results.results);
   } catch (e: unknown) { return sanitizeError(e, { slug }); }
 }

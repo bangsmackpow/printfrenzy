@@ -30,6 +30,7 @@ function PrintContent() {
   const [items, setItems] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedBatches, setSelectedBatches] = useState<Set<string>>(new Set());
+  const [printReady, setPrintReady] = useState(false);
   const searchParams = useSearchParams();
   const orderNumber = searchParams.get('order_number');
   const customerFilter = searchParams.get('customer');
@@ -86,10 +87,22 @@ function PrintContent() {
     setSelectedBatches(new Set());
   };
 
+  useEffect(() => {
+    const onBeforePrint = () => setPrintReady(true);
+    const onAfterPrint = () => setPrintReady(false);
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
+
   const handlePrint = () => {
+    setPrintReady(true);
     setTimeout(() => {
       window.print();
-    }, 50);
+    }, 100);
   };
 
   if (loading) {
@@ -201,9 +214,9 @@ function PrintContent() {
         </div>
       </div>
 
-      {/* Printable content */}
+      {/* Printable content — mounted on print so idle visits don't fetch dozens of 1500px assets */}
       <div className="print-only bg-white text-black min-h-screen p-8 print:p-0">
-        {batchEntries.map(([batch, parts]) => {
+        {printReady && batchEntries.map(([batch, parts]) => {
           if (!selectedBatches.has(batch)) return null;
 
           return parts.map((item, idx) => (

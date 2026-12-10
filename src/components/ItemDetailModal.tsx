@@ -47,6 +47,7 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
   const scaleRef = useRef(1);
   const offsetRef = useRef({ x: 0, y: 0 });
   const dragState = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(null);
+  const pinchState = useRef<{ initialDist: number; initialScale: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const applyTransform = useCallback((s: number, o: { x: number; y: number }) => {
@@ -119,6 +120,50 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
     setDragging(true);
   };
 
+  const getTouchDistance = (t1: React.Touch, t2: React.Touch) =>
+    Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (!activeUrl || isPdfUrl(activeUrl)) return;
+    if (e.touches.length === 2) {
+      dragState.current = null;
+      pinchState.current = {
+        initialDist: getTouchDistance(e.touches[0], e.touches[1]),
+        initialScale: scaleRef.current,
+      };
+    } else if (e.touches.length === 1 && scaleRef.current > 1) {
+      pinchState.current = null;
+      dragState.current = {
+        startX: e.touches[0].clientX,
+        startY: e.touches[0].clientY,
+        baseX: offsetRef.current.x,
+        baseY: offsetRef.current.y,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchState.current && pinchState.current.initialDist > 0) {
+      const dist = getTouchDistance(e.touches[0], e.touches[1]);
+      const next = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, pinchState.current.initialScale * (dist / pinchState.current.initialDist))
+      );
+      applyTransform(next, next === 1 ? { x: 0, y: 0 } : offsetRef.current);
+    } else if (e.touches.length === 1 && dragState.current && scaleRef.current > 1) {
+      const { startX, startY, baseX, baseY } = dragState.current;
+      applyTransform(scaleRef.current, {
+        x: baseX + (e.touches[0].clientX - startX),
+        y: baseY + (e.touches[0].clientY - startY),
+      });
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length < 2) pinchState.current = null;
+    if (e.touches.length === 0) dragState.current = null;
+  };
+
   const badgeClass = STATUS_COLORS[item.status] || 'bg-slate-100 text-slate-600 border-slate-200';
   const createdDate = new Date(item.created_at).toLocaleString('en-US', {
     month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -161,10 +206,13 @@ export function ItemDetailModal({ item, onClose, onPriorityChange }: ItemDetailM
           {/* Image viewer */}
           <div className="flex flex-col bg-slate-900 min-h-[40vh] md:min-h-0">
             <div
-              className="relative flex-1 overflow-hidden"
+              className="relative flex-1 overflow-hidden touch-none"
               style={{ cursor: activeUrl && !isPdfUrl(activeUrl) ? (scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in') : 'default' }}
               onWheel={handleWheel}
               onMouseDown={handleMouseDown}
+              onTouchStart={handleTouchStart}
+              onTouchMove={handleTouchMove}
+              onTouchEnd={handleTouchEnd}
               onDoubleClick={() => (scale > 1 ? resetView() : zoomBy(2))}
             >
               {activeUrl ? (

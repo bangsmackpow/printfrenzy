@@ -1,5 +1,14 @@
 # Project Status - PrintFrenzy
 
+### 40. ⚡ Scalability, Right-Sized Thumbnails, Touch Polish & CI Pinning (Live Locally)
+- **Thumbnail Bandwidth & Lazy Print Mount**: Lowered default `getPrinterQualityImage(..., false)` grid size in `src/utils/wixUtils.ts` from `1000×1000 q_95` to `450×450 q_85` (keeping `1500×1500 q_100` for high-res modal/lightbox/details/print), and lazy-mounted `.print-only` slip artwork in `src/app/orders/print/page.tsx` only during print (`beforeprint`/`afterprint`).
+- **API & UI Scaling**: Trimmed default `GET /api/orders` to explicit columns with a `2000`-row ceiling, batched per-order `/api/shipping/status` queries (`shipmentsByCustomer`) so `orders/details` fetches once per batch instead of once per customer, and paginated `/import` preview cards (`48` per page + Show More / Show All).
+- **Touch & Mobile Usability**: Added `touch-none` single-finger pan + two-finger pinch-to-zoom in `src/components/ItemDetailModal.tsx`, and tap-to-toggle metadata popover on `src/components/PriorityBadge.tsx`.
+- **CI Security Workflow**: Pinned `aquasecurity/trivy-action@0.30.0` in `.github/workflows/security-scan.yml` instead of `@master`.
+- **Verification**: `npx tsc --noEmit`, `npm run lint` (0 errors / 0 warnings), and `npm run build` all pass cleanly.
+
+---
+
 ### 39. 📡 Axiom Observability & Global Client Error Boundary (Live Locally)
 - **Edge-Reliable Delivery (`src/utils/logger.ts`)**: Replaced the `setTimeout`-based buffer (which dropped `info` logs when Cloudflare Edge isolates froze after responses returned) with immediate dispatch wrapped in Cloudflare's `ctx.waitUntil()` when available (zero added response latency, falls back to awaited `fetch`). Added `AbortSignal.timeout(2500)`, explicit `!res.ok` error surfacing, URL-encoded dataset path, and `log.batch()` so `/api/telemetry` sends up to 50 client events in **1 HTTP call** instead of sequential awaits.
 - **Unified Schema, Redaction & Field-Cap Guard (`src/utils/logger.ts`)**: Standardized `user` → `userEmail` across all log callers, added `env` (`production`/`CF_PAGES_BRANCH`) and 7-char `commit` (`CF_PAGES_COMMIT_SHA`) tags, moved protected fields (`_time`, `level`, `message`, `project`, `runtime`, `env`, `commit`) last so caller payloads cannot overwrite them, added recursive redaction for secret/password/token/auth/cookie keys, and packed dynamic extra keys into a bounded JSON `meta` field to prevent Axiom dataset column explosion.
