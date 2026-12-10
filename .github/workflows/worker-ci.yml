@@ -2,7 +2,7 @@ name: Cloudflare Workers CI
 
 on:
   push:
-    branches: [ master, main, feat/workers-migration ]
+    branches: [ master, main ]
   pull_request:
     branches: [ master, main ]
   workflow_dispatch:

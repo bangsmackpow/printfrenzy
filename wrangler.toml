@@ -1,5 +1,7 @@
 name = "printfrenzy"
 main = "custom-worker.mjs"
+workers_dev = true
+preview_urls = false
 compatibility_date = "2026-09-11" # Keep current; see https://developers.cloudflare.com/workers/configuration/compatibility-dates/
 compatibility_flags = [ "nodejs_compat", "global_fetch_strictly_public" ]
 
