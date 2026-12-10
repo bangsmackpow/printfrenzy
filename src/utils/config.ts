@@ -4,4 +4,6 @@
  * If the bucket domain ever changes, update it here in one place.
  */
 export const R2_PUBLIC_URL: string =
-  process.env.R2_PUBLIC_URL || 'https://pub-0a9a68a0e7bd45fd90bf38ff3ec0e00b.r2.dev';
+  process.env.NEXT_PUBLIC_R2_PUBLIC_URL ||
+  process.env.R2_PUBLIC_URL ||
+  'https://pub-0a9a68a0e7bd45fd90bf38ff3ec0e00b.r2.dev';
