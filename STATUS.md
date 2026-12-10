@@ -1,8 +1,9 @@
 # Project Status - PrintFrenzy
 
-### 43. 📦 Standalone Shipping Tool Restored & Hardened (`/shipping`)
+### 43. 📦 Standalone Shipping Tool Restored & Hardened (`/shipping`) (Live on Workers)
 - Restored `/shipping` (`src/app/shipping/page.tsx`) and the **Shipping Tool** link in `src/components/Sidebar.tsx`, protected via `/shipping` in `src/middleware.ts`.
 - Upgraded the standalone Shipping Tool with full Light & Dark mode styling, client-side shipment filtering, UTC timestamp formatting (`formatLocalDateTime`), stale-rate invalidation on field edits, explicit order/reference validation + one-click `MANUAL-YYYYMMDD-XXXX` generator, USPS validation warnings & standardized address display, 2-step purchase confirmation, and unmount-safe clipboard timers.
+- **Verification**: `npx tsc --noEmit`, `npm run lint`, `npm run build:worker`, `audit-gate`, live Worker deploy, `GET /shipping` (`307` → `/login`), and GitHub Actions (`Cloudflare Workers CI` & `Security Scan`) all passed cleanly.
 
 ---
 
@@ -406,30 +407,30 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 ---
 
 ## ✅ Database Integrity & Schema
-The live production database schema (`schema.sql` + `migrations/0001`–`0004`) includes:
-- **Tables**: `users`, `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, and `rate_limits`.
+The live production database schema (`schema.sql` + `migrations/0001`–`0007`) includes:
+- **Tables**: `users` (incl. `token_version`), `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `app_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, `webhook_events`, and `rate_limits`.
 - **Order Columns**: `image_url2`–`image_url4`, `print_name`, `source_order_number`, `is_priority`, `priority_by`, `priority_at`, `priority_note`, `ordered_at`.
 
 ## ⏳ Next Phase / Ideas
-- **Migrate off `@cloudflare/next-on-pages`** to OpenNext / vinext on Workers (prerequisite to unblock patched `next >=16.4.5` + `@auth/core >=0.41.3` and empty the audit allowlist).
 - **Automated Tracking Uploads**: Push tracking numbers back to Wix orders automatically after purchase.
 - **Barcode Support**: Generate barcodes on packing slips for scanning/status updates.
 - **Email Notifications**: Extend the notification system to send email alerts for critical stage transitions.
 - **Multi-Image Wix/CSV Import**: Add `image_url2-4` support to Wix sync and CSV import (currently only manual orders).
 - **Webhook Retry Handling**: Add retry logic for failed webhook deliveries from Wix.
 - **Scheduled Sync Fallback**: Add cron-based sync as backup if webhooks fail.
-- **Cloudflare WAF Rate-Limiting Rules**: Dashboard-level WAF rules complementing the D1 rate limiter (Workers `[[ratelimits]]` binding is unsupported on Pages).
+- **Cloudflare WAF / Workers `[[ratelimits]]` Rules**: Optional dashboard WAF rules or Workers rate-limit bindings complementing the D1 rate limiter.
+- **Optional Custom Domain Cutover**: Production currently serves on `https://printfrenzy.curtislamasters.workers.dev`; attaching `printfrenzy.rusticgraphiccreations.com` later requires moving DNS to Cloudflare or Cloudflare for SaaS Custom Hostnames.
 
 ## 🧹 YAGNI Cleanup (July 26, 2026)
 A YAGNI audit identified 8 items (~560 lines) of unnecessary code. Completed:
 - **`src/utils/backupUtils.ts`**: Deleted — never imported anywhere, 79 lines dead code.
 - **`src/app/admin/reports/page.tsx`**: Deleted — fetched from non-existent API endpoints.
 - **`src/app/api/user/theme/route.ts`**: Deleted — localStorage alone suffices for theme persistence.
-- **`src/app/shipping/page.tsx`**: Deleted — duplicated the shipping block in `orders/details/page.tsx`.
+- **`src/app/shipping/page.tsx`**: Deleted — duplicated the shipping block in `orders/details/page.tsx` *(later restored & hardened in #43)*.
 - **5 legacy scripts**: Deleted `gen-hash.js`, `gen-light-hash.js`, `test-hash.js`, `fix-password.js`, `create-admin.js`. Kept `seed-admin.mjs` as the single admin seed script.
 - **`scripts/email-worker.ts`**: Deleted — premature email infra, no dependent code exists.
 - **`ThemeContext.tsx`**: Removed backend sync call to deleted `/api/user/theme` endpoint.
-- **`Sidebar.tsx`**: Removed "Shipping Tool" nav link.
+- **`Sidebar.tsx`**: Removed "Shipping Tool" nav link *(later restored in #43)*.
 
 See [`CLEANUP.md`](./CLEANUP.md) for full details and remaining optional items.
 
