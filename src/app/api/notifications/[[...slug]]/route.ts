@@ -2,17 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
+import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 
 export const runtime = 'edge';
 
 const VALID_STAGES = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'];
 
-async function sanitizeError(e: unknown, context: Record<string, unknown> = {}): Promise<NextResponse> {
-  const traceId = generateTraceId();
-  const message = e instanceof Error ? e.message : "Unknown error";
-  await log.error("Notification API error", { traceId, error: message, ...context });
-  return NextResponse.json({ error: "Internal server error", traceId }, { status: 500 });
-}
+const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
+  sharedSanitizeError(e, 'Notification API error', { route: '/api/notifications', ...context });
 
 function normalizeSinceTimestamp(raw: string): string | null {
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)) {

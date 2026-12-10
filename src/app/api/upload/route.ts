@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
-import { generateTraceId } from "@/utils/trace";
 import { isRateLimited } from "@/utils/rateLimiter";
 import { R2_PUBLIC_URL } from "@/utils/config";
+import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 
 export const runtime = 'edge';
 
@@ -35,12 +35,8 @@ const MAGIC_BYTES: Record<string, MagicSignature[]> = {
   'application/pdf': [{ bytes: [0x25, 0x50, 0x44, 0x46], offset: 0 }], // %PDF
 };
 
-async function sanitizeError(e: unknown, context: Record<string, unknown> = {}): Promise<NextResponse> {
-  const traceId = generateTraceId();
-  const message = e instanceof Error ? e.message : "Unknown error";
-  await log.error("Upload process failed", { traceId, error: message, ...context });
-  return NextResponse.json({ error: "Internal server error", traceId }, { status: 500 });
-}
+const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
+  sharedSanitizeError(e, 'Upload process failed', { route: '/api/upload', ...context });
 
 function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
   const bytes = new Uint8Array(buffer);

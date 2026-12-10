@@ -11,9 +11,9 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - **Real-time**: Configurable idle-aware queue polling (default 60s; options 60s/30s/5s/Off via `localStorage`) + 10-second notification polling against D1 (Cloudflare Edge doesn't support WebSockets/long-lived connections)
 - **Database**: Cloudflare D1 (serverless SQLite) — sufficient for this scale, no external streaming DB needed
 - **Auth**: PBKDF2 with 100k iterations, constant-time API key comparison
-- **Error Handling**: `sanitizeError()` helper on core API routes (`orders`, `admin`, `shipping`, `notifications`, `upload`, `webhooks/wix`) — logs real errors to **Axiom**, returns `"Internal server error"` to clients (never leak D1/schema internals); `search`, `telemetry`, and `user` return sanitized generic errors directly.
+- **Error Handling**: Shared `sanitizeError()` helper (`src/utils/sanitizeError.ts`) on core API routes (`orders`, `admin`, `shipping`, `notifications`, `upload`, `webhooks/wix`) — logs real errors (plus stack snippet + route + CSPRNG `PF-XXXX-XXXX` trace ID) to **Axiom**, returns `"Internal server error"` to clients (never leak D1/schema internals); `search`, `telemetry`, and `user` return sanitized generic errors directly.
 - **SQL**: Parameterized queries exclusively — no string interpolation
-- **Observability**: High-signal event streaming to Axiom via `src/utils/logger.ts`.
+- **Observability**: Structured event streaming to Axiom via `src/utils/logger.ts` (`waitUntil`-backed non-blocking dispatch, `log.batch()`, `AbortSignal.timeout(2500)`, secret redaction, unified `userEmail` + `env`/`commit` tags) + global client error capture (`clientLogger.ts` + `src/app/error.tsx` → `/api/telemetry`).
 - **Auth freshness**: `getCurrentUser()` (`src/utils/session.ts`) re-reads role from D1 on every privileged request (admin/orders/shipping-purchase) — JWT role is a hint only; deleted/demoted accounts are revoked immediately. Adds one indexed `users.email` read per authed request (accepted).
 - **Hosting / framework pinning**: Deployed on Cloudflare Pages via the **deprecated `@cloudflare/next-on-pages`** (build command `npx @cloudflare/next-on-pages@1` lives in the Pages project, not `package.json`; bindings + `compatibility_date` also come from the Pages project settings, not `wrangler.toml`). Its peer-caps (`next <=15.5.2`) and bundled `@vercel/next@4.12.4` **cannot build patched Next (≥16.3.x / ≥16.4.5) or `@auth/core` (≥0.41.3)**, so the app is pinned to `next@16.2.6` + `next-auth@5.0.0-beta.31`. Currently **21 framework/Auth.js advisories (17 Next + 4 Auth.js)** are allowlisted (`.github/audit-allowlist.json` + `.github/audit-gate.mjs`) — incl. GHSA-vcvr-r3jv-pc5j, a `next/og` `ImageResponse` RCE that is unreachable here (no `next/og` import, no OG routes; re-check if either is ever added) — and **8 newly-published `next@16.2.6` advisories (29 total; patched in `next >=16.4.5`, incl. Edge-relevant `GHSA-f3mh-rxg3-f5g2`)** are currently failing the CI gate until migration or explicit triage. **Do not bump `next`/`next-auth` without migrating off next-on-pages first** — the Pages build will fail.
 
@@ -74,6 +74,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 34. **Security Hardening, Backend Correctness & Migration `0005`**: Hardened `rate_limits` (UUID PK against same-second bursts), added `lock_token` ownership to `shipment_locks`, added indexes (`orders(source_order_number)`, `shipments(order_number, customer_name, created_at DESC)`, `LOWER(users.email)`), constant-time PBKDF2 compare, `getCurrentUser()` across all authenticated API routes, sanitized SVG uploads (`attachment`), `POST /api/user/password` validation + rate limiting, normalized notifications `since` UTC comparison, fixed unreachable `/api/admin/audit/users`, fixed `wix:image://` `parts[3]` parsing, added HTTP security headers in `next.config.ts`, fail-closed `.github/audit-gate.mjs`, and updated safe packages (`postcss`, `tailwindcss`, `wrangler`). See `STATUS.md` #37.
 35. **Phase 2 — Frontend Performance, Shirt Color Swatches & Dark Mode**: Added `src/utils/variantUtils.ts` + `src/components/ColorVariantBadge.tsx` (prominent parsed garment color badges/swatches across queue/modal/details/print/import), `src/components/AutoRefreshControl.tsx` (isolated 1s tick + tab-visibility pause), working Light/Dark theme (`ThemeContext.tsx` via `useSyncExternalStore` + Tailwind v4 `@custom-variant dark`), responsive mobile drawer + keyboard search in `Sidebar`, Order Details USPS validation warnings/auto-corrected address/multi-image thumbnails/explicit Global Note confirm, and 0-error repo-wide `npm run lint`. See `STATUS.md` #38.
+36. **Axiom Observability & Global Client Error Boundary**: Upgraded `logger.ts` (`waitUntil` flushing, `log.batch()`, 2.5s timeout + `!res.ok` reporting, secret redaction, `userEmail` normalization, `env`/`commit` tags, protected system fields, `meta` cap), deduplicated 6 route `sanitizeError()` functions into `src/utils/sanitizeError.ts`, upgraded `trace.ts` to CSPRNG `PF-XXXX-XXXX`, batched `/api/telemetry`, and added global `window` error/rejection listeners + `src/app/error.tsx` boundary. See `STATUS.md` #39.
 
 ### Pending / Future
 - **Migrate off `@cloudflare/next-on-pages`** (deprecated; peer-caps Next at 15.5.2, so the app is pinned to an unpatchable `next@16.2.6` + `next-auth@5.0.0-beta.31`, with 21 allowlisted + 8 newly-published framework/Auth.js advisories — 29 total). Moving to OpenNext or vinext on **Workers** unblocks patched Next ≥16.4.5 and `@auth/core` ≥0.41.3 and lets the audit allowlist be emptied.
@@ -104,6 +105,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ### UI Pages
 - `src/app/page.tsx` — root redirect to `/dashboard` or `/login`
+- `src/app/error.tsx` — global React error boundary reporting to Axiom with recovery actions
 - `src/app/login/page.tsx` — credentials sign-in form
 - `src/app/dashboard/page.tsx` — main queue, notifications, search integration, lightbox, `ItemDetailModal`, priority toggles, configurable auto-refresh, Wix sync
 - `src/app/import/page.tsx` — CSV import with **Quick Import** (blind) and **Review & Select** (preview grid + checkboxes, duplicate flagging)
@@ -120,7 +122,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/auth.ts` — Auth.js v5 credentials provider + D1 PBKDF2 verification + JWT/session callbacks
 - `src/middleware.ts` — edge route protection + login D1 rate limiting
 - `src/context/ThemeContext.tsx` — client theme provider (`light`, `dark`) backed by `useSyncExternalStore`
-- `src/components/Providers.tsx` — `SessionProvider` + `ThemeProvider` wrapper
+- `src/components/Providers.tsx` — `SessionProvider`, `ThemeProvider`, and global `initClientTelemetry()` mount
 - `src/types/d1.d.ts` — Cloudflare D1/R2 TypeScript ambient bindings
 
 ### Components
@@ -137,9 +139,10 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ### Utilities
 - `src/utils/hashUtils.ts` — PBKDF2 100k iterations
-- `src/utils/logger.ts` — buffered, fire-and-forget Axiom integration
-- `src/utils/clientLogger.ts` — buffered client-side error reporting → `/api/telemetry`
-- `src/utils/trace.ts` — Trace ID generation
+- `src/utils/logger.ts` — `waitUntil`-backed Axiom integration (`log.info`/`warn`/`error`/`batch`, 2.5s timeout, redaction, `env`/`commit` tags)
+- `src/utils/sanitizeError.ts` — shared 500 error logger & sanitized response builder across API routes
+- `src/utils/clientLogger.ts` — buffered client-side error & global `window.error`/`unhandledrejection` reporting → `/api/telemetry`
+- `src/utils/trace.ts` — CSPRNG Trace ID generation (`PF-XXXX-XXXX`)
 - `src/utils/wixUtils.ts` — image URL transformation
 - `src/utils/variantUtils.ts` — garment color/size parser, swatch color lookup, and PDF URL detector
 - `src/utils/config.ts` — centralized R2 public URL

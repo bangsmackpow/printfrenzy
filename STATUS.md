@@ -1,5 +1,15 @@
 # Project Status - PrintFrenzy
 
+### 39. 📡 Axiom Observability & Global Client Error Boundary (Live Locally)
+- **Edge-Reliable Delivery (`src/utils/logger.ts`)**: Replaced the `setTimeout`-based buffer (which dropped `info` logs when Cloudflare Edge isolates froze after responses returned) with immediate dispatch wrapped in Cloudflare's `ctx.waitUntil()` when available (zero added response latency, falls back to awaited `fetch`). Added `AbortSignal.timeout(2500)`, explicit `!res.ok` error surfacing, URL-encoded dataset path, and `log.batch()` so `/api/telemetry` sends up to 50 client events in **1 HTTP call** instead of sequential awaits.
+- **Unified Schema, Redaction & Field-Cap Guard (`src/utils/logger.ts`)**: Standardized `user` → `userEmail` across all log callers, added `env` (`production`/`CF_PAGES_BRANCH`) and 7-char `commit` (`CF_PAGES_COMMIT_SHA`) tags, moved protected fields (`_time`, `level`, `message`, `project`, `runtime`, `env`, `commit`) last so caller payloads cannot overwrite them, added recursive redaction for secret/password/token/auth/cookie keys, and packed dynamic extra keys into a bounded JSON `meta` field to prevent Axiom dataset column explosion.
+- **Shared `sanitizeError()` (`src/utils/sanitizeError.ts`)**: Deduplicated the 6 per-route `sanitizeError()` helpers (`orders`, `admin`, `shipping`, `notifications`, `upload`, `webhooks/wix`) into one shared utility that logs stack snippets + route metadata + CSPRNG trace IDs.
+- **Stronger Trace IDs (`src/utils/trace.ts`)**: Switched from 4-char `Math.random()` (`PF-XXXX`) to CSPRNG `crypto.getRandomValues` (`PF-XXXX-XXXX`).
+- **Global Client Error Capture (`src/utils/clientLogger.ts`, `src/components/Providers.tsx`, `src/app/error.tsx`)**: Automatically attaches `pathname`, registers rate-capped `window.error` and `window.unhandledrejection` listeners via `initClientTelemetry()`, and adds a light/dark React error boundary (`src/app/error.tsx`) that reports crashes (`error.digest` + truncated stack) to Axiom.
+- **Verification**: `npx tsc --noEmit`, `npm run lint` (0 errors / 0 warnings), and `npm run build` all pass cleanly.
+
+---
+
 ### 38. 🎨 Phase 2 — Frontend Performance, Shirt Color Swatches, Dark Mode, Responsive Nav & UX Hardening (Live Locally)
 - **Performance & Rendering**: Extracted `src/components/AutoRefreshControl.tsx` so its 1-second countdown tick no longer re-renders the entire `/dashboard` grid, paused refresh/notification polling when `document.visibilityState === 'hidden'`, memoized `filteredItems` and `orderedGroups` with `useMemo` on `/dashboard`, and added an `AbortController` to debounced search in `Sidebar`.
 - **Prominent Shirt Color Parsing & Swatch Badge**: Created `src/utils/variantUtils.ts` (`parseVariantMeta`, `resolveColorSwatches`, `isPdfUrl`) and `src/components/ColorVariantBadge.tsx` — parses shirt color and size from Wix/CSV/manual `variant` strings into high-visibility color swatches across `/dashboard` queue cards, `ItemDetailModal`, `/orders/details`, `/orders/print`, and `/import` (Review & Select preview), surfacing unmapped color warnings where relevant.

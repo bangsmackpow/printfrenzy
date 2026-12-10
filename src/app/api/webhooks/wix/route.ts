@@ -1,18 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { log } from '@/utils/logger';
 import { isRateLimited } from '@/utils/rateLimiter';
-import { generateTraceId } from '@/utils/trace';
+import { sanitizeError as sharedSanitizeError } from '@/utils/sanitizeError';
 
 export const runtime = 'edge';
 
 const MAX_WEBHOOK_BYTES = 1024 * 1024; // 1MB
 
-async function sanitizeError(e: unknown): Promise<NextResponse> {
-  const traceId = generateTraceId();
-  const message = e instanceof Error ? e.message : "Unknown";
-  await log.error("Wix webhook error", { traceId, error: message });
-  return NextResponse.json({ error: "Internal server error", traceId }, { status: 500 });
-}
+const sanitizeError = (e: unknown) =>
+  sharedSanitizeError(e, 'Wix webhook error', { route: '/api/webhooks/wix' });
 
 function getClientIp(req: NextRequest): string {
   return req.headers.get('cf-connecting-ip')

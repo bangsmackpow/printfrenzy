@@ -4,18 +4,15 @@ import { hashPassword, verifyPassword } from "@/utils/hashUtils";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { R2_PUBLIC_URL } from "@/utils/config";
+import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 
 export const runtime = 'edge';
 
 const VALID_ROLES = ['ADMIN', 'MANAGER', 'USER'] as const;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-async function sanitizeError(e: unknown, context: Record<string, unknown> = {}): Promise<NextResponse> {
-  const traceId = generateTraceId();
-  const message = e instanceof Error ? e.message : 'Unknown';
-  await log.error("Admin API error", { traceId, error: message, ...context });
-  return NextResponse.json({ error: "Internal server error", traceId }, { status: 500 });
-}
+const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
+  sharedSanitizeError(e, 'Admin API error', { route: '/api/admin', ...context });
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;

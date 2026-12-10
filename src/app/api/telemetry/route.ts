@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
-import { log } from "@/utils/logger";
+import { log, LogEntry } from "@/utils/logger";
 import { isRateLimited } from "@/utils/rateLimiter";
 
 export const runtime = 'edge';
@@ -10,7 +10,21 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_DATA_KEYS = 20;
 const MAX_VALUE_LENGTH = 500;
 const ALLOWED_LEVELS = ['info', 'warn', 'error'] as const;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'client', 'userEmail', 'level', 'message']);
+const FORBIDDEN_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'client',
+  'userEmail',
+  'user',
+  'level',
+  'message',
+  '_time',
+  'project',
+  'runtime',
+  'env',
+  'commit',
+]);
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
@@ -36,6 +50,7 @@ export async function POST(req: NextRequest) {
   if (events.length === 0) return NextResponse.json({ error: "No events" }, { status: 400 });
   if (events.length > MAX_EVENTS) return NextResponse.json({ error: "Too many events" }, { status: 413 });
 
+  const batch: LogEntry[] = [];
   for (const ev of events) {
     if (!ev || typeof ev !== 'object') continue;
     const record = ev as { level?: unknown; message?: unknown; data?: unknown };
@@ -69,9 +84,11 @@ export async function POST(req: NextRequest) {
     sanitized.client = true;
     sanitized.userEmail = userEmail;
 
-    if (level === 'error') await log.error(message, sanitized);
-    else if (level === 'warn') await log.warn(message, sanitized);
-    else await log.info(message, sanitized);
+    batch.push({ level, message, data: sanitized });
+  }
+
+  if (batch.length > 0) {
+    await log.batch(batch);
   }
 
   return NextResponse.json({ success: true });

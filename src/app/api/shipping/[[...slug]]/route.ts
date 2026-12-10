@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
-import { generateTraceId } from "@/utils/trace";
 import { isRateLimited } from "@/utils/rateLimiter";
+import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
 
 export const runtime = 'edge';
 
@@ -37,12 +37,8 @@ interface ShippoTransactionResponse {
   messages?: ShippoMessage[];
 }
 
-async function sanitizeError(e: unknown, context: Record<string, unknown> = {}): Promise<NextResponse> {
-  const traceId = generateTraceId();
-  const message = e instanceof Error ? e.message : "Unknown error";
-  await log.error("Shipping API failure", { traceId, error: message, ...context });
-  return NextResponse.json({ error: "Internal server error", traceId }, { status: 500 });
-}
+const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
+  sharedSanitizeError(e, 'Shipping API failure', { route: '/api/shipping', ...context });
 
 // Atomic claim to serialize concurrent label purchases for the same order.
 // A UUID lock_token guarantees only the lock owner releases its own lock.
