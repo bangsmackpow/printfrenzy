@@ -3,8 +3,7 @@ import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { isRateLimited } from "@/utils/rateLimiter";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 interface ShippoMessage {
   text?: string;
@@ -83,7 +82,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(req.url);
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   if (slug?.[0] === 'status') {
     const orderNumber = searchParams.get('order_number');
@@ -124,7 +123,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   // H5: purchasing a label spends real money — require a live account, not a stale JWT.
   const user = await getCurrentUser();

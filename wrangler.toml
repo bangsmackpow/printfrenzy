@@ -1,12 +1,14 @@
 name = "printfrenzy"
-pages_build_output_dir = ".vercel/output/static"
-
-# Note: this is the output dir used by @cloudflare/next-on-pages for Cloudflare Pages.
-# The repo is deployed via Cloudflare Pages Git integration (push to master); the
-# `wrangler pages deploy` script is an alternative manual path.
-
-compatibility_flags = [ "nodejs_compat" ]
+main = ".open-next/worker.js"
 compatibility_date = "2026-09-11" # Keep current; see https://developers.cloudflare.com/workers/configuration/compatibility-dates/
+compatibility_flags = [ "nodejs_compat", "global_fetch_strictly_public" ]
+
+[assets]
+directory = ".open-next/assets"
+binding = "ASSETS"
+
+[observability]
+enabled = true
 
 [[d1_databases]]
 binding = "DB"

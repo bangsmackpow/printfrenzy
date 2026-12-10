@@ -46,5 +46,6 @@ user_list.txt
 *.tsbuildinfo
 next-env.d.ts
 
-# wrangler
+# wrangler & opennext
 .wrangler/
+.open-next/

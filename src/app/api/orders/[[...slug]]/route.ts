@@ -4,8 +4,7 @@ import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { isRateLimited } from "@/utils/rateLimiter";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 const ALLOWED_STATUSES = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'] as const;
 const MAX_BULK_IDS = 500;
@@ -218,7 +217,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(req.url);
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   if (slug?.[0] === 'details') {
     const orderNumber = searchParams.get('order_number');
@@ -265,7 +264,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   const apiKey = req.headers.get("x-api-key");
   const validApiKey = process.env.API_IMPORT_KEY;
@@ -905,7 +904,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   // H5: single live-D1 check so deleted/demoted staff lose access immediately.
   const user = await getCurrentUser();

@@ -130,7 +130,7 @@ function normalizeEvent(entry: LogEntry): Record<string, unknown> {
   }
 
   const branch = process.env.CF_PAGES_BRANCH;
-  const env = branch === 'master' ? 'production' : (branch || process.env.NODE_ENV || 'unknown');
+  const env = process.env.ENVIRONMENT || (branch === 'master' ? 'production' : branch) || process.env.NODE_ENV || 'unknown';
   const commit = process.env.CF_PAGES_COMMIT_SHA ? process.env.CF_PAGES_COMMIT_SHA.slice(0, 7) : undefined;
 
   // Protected system fields are placed last so caller data can never overwrite them.
@@ -141,7 +141,7 @@ function normalizeEvent(entry: LogEntry): Record<string, unknown> {
     level,
     message,
     project: 'printfrenzy',
-    runtime: 'edge-cloudflare',
+    runtime: 'cloudflare-workers',
     env,
     ...(commit ? { commit } : {}),
   };

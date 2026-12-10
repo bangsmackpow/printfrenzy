@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
 import { log, LogEntry } from "@/utils/logger";
 import { isRateLimited } from "@/utils/rateLimiter";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 const MAX_EVENTS = 50;
 const MAX_MESSAGE_LENGTH = 500;
@@ -31,7 +30,7 @@ export async function POST(req: NextRequest) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const userEmail = user.email;
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   if (db) {
     const limited = await isRateLimited(db, req, "telemetry", 30, 60);
     if (limited) {

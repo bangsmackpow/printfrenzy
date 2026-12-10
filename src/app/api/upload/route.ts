@@ -4,8 +4,7 @@ import { log } from "@/utils/logger";
 import { isRateLimited } from "@/utils/rateLimiter";
 import { R2_PUBLIC_URL } from "@/utils/config";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
-
-export const runtime = 'edge';
+import { getDB, getBucket } from "@/utils/cloudflare";
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const MIME_TO_EXT: Record<string, string> = {
@@ -85,7 +84,7 @@ export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   if (db) {
     const limited = await isRateLimited(db, req, "upload", 10, 60); // 10 uploads per 60s
     if (limited) {
@@ -124,7 +123,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "File type not allowed" }, { status: 400 });
     }
 
-    const bucket = (process.env as unknown as { BUCKET: R2Bucket }).BUCKET;
+    const bucket = await getBucket();
     if (!bucket) {
       await log.error("R2 Bucket binding missing", fileContext);
       return NextResponse.json({ error: "Configuration error" }, { status: 500 });

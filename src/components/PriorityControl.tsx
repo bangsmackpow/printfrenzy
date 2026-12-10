@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { logClient } from '@/utils/clientLogger';
 
 interface PriorityControlProps {
@@ -37,21 +37,17 @@ export function PriorityControl({
   onChange,
   className = '',
 }: PriorityControlProps) {
-  const [isPriority, setIsPriority] = useState(!!active);
-  const [noteValue, setNoteValue] = useState(note || '');
+  const [pendingPriority, setPendingPriority] = useState<boolean | null>(null);
+  const [draftNote, setDraftNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const lastSavedNoteRef = useRef(note || '');
 
-  useEffect(() => {
-    setIsPriority(!!active);
-    const nextNote = note || '';
-    setNoteValue(nextNote);
-    lastSavedNoteRef.current = nextNote;
-  }, [active, note]);
+  const isPriority = pendingPriority ?? !!active;
+  const committedNote = note || '';
+  const noteValue = draftNote ?? committedNote;
 
-  const save = async (nextIsPriority: boolean, nextNote: string, previousIsPriority: boolean) => {
+  const save = async (nextIsPriority: boolean, nextNote: string) => {
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -67,18 +63,19 @@ export function PriorityControl({
         }),
       });
       if (res.ok) {
-        lastSavedNoteRef.current = nextNote;
         onChange?.({ is_priority: nextIsPriority, priority_note: nextNote });
+        setPendingPriority(null);
+        setDraftNote(null);
         setSavedFlash(true);
         setTimeout(() => setSavedFlash(false), 1200);
       } else {
-        setIsPriority(previousIsPriority);
+        setPendingPriority(null);
         const data = await res.json().catch(() => ({}));
         setErrorMsg(data.error || 'Failed to save priority');
         logClient.error('priority_save_failed', { scope, id, orderNumber, status: res.status });
       }
     } catch (err) {
-      setIsPriority(previousIsPriority);
+      setPendingPriority(null);
       setErrorMsg('Network error saving priority');
       logClient.error('priority_save_error', { scope, id, orderNumber, error: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -87,15 +84,14 @@ export function PriorityControl({
   };
 
   const toggle = () => {
-    const prev = isPriority;
-    const next = !prev;
-    setIsPriority(next);
-    void save(next, noteValue, prev);
+    const next = !isPriority;
+    setPendingPriority(next);
+    void save(next, noteValue);
   };
 
   const handleNoteBlur = () => {
-    if (noteValue === lastSavedNoteRef.current) return;
-    void save(isPriority, noteValue, isPriority);
+    if (draftNote === null || draftNote === committedNote) return;
+    void save(isPriority, draftNote);
   };
 
   const when = formatWhen(at);
@@ -124,7 +120,7 @@ export function PriorityControl({
       {isPriority && (
         <textarea
           value={noteValue}
-          onChange={(e) => setNoteValue(e.target.value)}
+          onChange={(e) => setDraftNote(e.target.value)}
           onBlur={handleNoteBlur}
           placeholder={placeholder}
           rows={2}

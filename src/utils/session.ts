@@ -1,5 +1,6 @@
 import { auth } from "@/auth";
 import { log } from "@/utils/logger";
+import { getDB } from "@/utils/cloudflare";
 
 export type CurrentUser = { id: string; email: string; role: string };
 
@@ -19,7 +20,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   const sessionEmail = session?.user?.email;
   if (!sessionEmail) return null;
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   if (!db) return null;
 
   try {

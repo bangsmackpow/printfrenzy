@@ -4,15 +4,14 @@ import { verifyPassword, hashPassword } from "@/utils/hashUtils";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { isRateLimited } from "@/utils/rateLimiter";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   // 1. POST /api/user/password (Self-reset)
   if (slug?.[0] === 'password') {

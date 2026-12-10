@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 const MAX_QUERY_LENGTH = 100;
 const MAX_TOKENS = 8;
@@ -24,7 +23,7 @@ export async function GET(req: NextRequest) {
   const q = searchParams.get('q');
   if (!q || q.trim().length < 2) return NextResponse.json([]);
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   const raw = q.trim().slice(0, MAX_QUERY_LENGTH);
   const tokens = raw
     .split(/\s+/)

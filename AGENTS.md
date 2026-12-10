@@ -4,7 +4,7 @@
 
 DTF print queue & production management system. Handles order ingestion (Wix sync, CSV import, manual entry), print queue management with stage-based workflow, shipping label purchasing via Shippo, and production tracking.
 
-**Tech Stack**: Next.js 16.2.6 (pinned — see Architecture Decisions / audit allowlist) + Cloudflare Pages + D1 (SQLite) + R2 + Tailwind CSS
+**Tech Stack**: Next.js 16.5.1 + Cloudflare Workers (`@opennextjs/cloudflare`) + D1 (SQLite) + R2 + Tailwind CSS
 
 ## Architecture Decisions
 
@@ -15,7 +15,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - **SQL**: Parameterized queries exclusively — no string interpolation
 - **Observability**: Structured event streaming to Axiom via `src/utils/logger.ts` (`waitUntil`-backed non-blocking dispatch, `log.batch()`, `AbortSignal.timeout(2500)`, secret redaction, unified `userEmail` + `env`/`commit` tags) + global client error capture (`clientLogger.ts` + `src/app/error.tsx` → `/api/telemetry`).
 - **Auth freshness**: `getCurrentUser()` (`src/utils/session.ts`) re-reads role from D1 on every privileged request (admin/orders/shipping-purchase) — JWT role is a hint only; deleted/demoted accounts are revoked immediately. Adds one indexed `users.email` read per authed request (accepted).
-- **Hosting / framework pinning**: Deployed on Cloudflare Pages via the **deprecated `@cloudflare/next-on-pages`** (build command `npx @cloudflare/next-on-pages@1` lives in the Pages project, not `package.json`; bindings + `compatibility_date` also come from the Pages project settings, not `wrangler.toml`). Its peer-caps (`next <=15.5.2`) and bundled `@vercel/next@4.12.4` **cannot build patched Next (≥16.3.x / ≥16.4.5) or `@auth/core` (≥0.41.3)**, so the app is pinned to `next@16.2.6` + `next-auth@5.0.0-beta.31`. Currently **21 framework/Auth.js advisories (17 Next + 4 Auth.js)** are allowlisted (`.github/audit-allowlist.json` + `.github/audit-gate.mjs`) — incl. GHSA-vcvr-r3jv-pc5j, a `next/og` `ImageResponse` RCE that is unreachable here (no `next/og` import, no OG routes; re-check if either is ever added) — and **8 newly-published `next@16.2.6` advisories (29 total; patched in `next >=16.4.5`, incl. Edge-relevant `GHSA-f3mh-rxg3-f5g2`)** are currently failing the CI gate until migration or explicit triage. **Do not bump `next`/`next-auth` without migrating off next-on-pages first** — the Pages build will fail.
+- **Hosting / runtime**: Deployed on **Cloudflare Workers** via `@opennextjs/cloudflare@1.20.20` (`open-next.config.ts`, `wrangler.toml` pointing at `.open-next/worker.js` and `.open-next/assets`), running patched `next@16.5.1` + `next-auth@5.0.0-beta.32`. Cloudflare bindings (`DB`, `BUCKET`) are accessed via async `getCloudflareContext()` helpers in `src/utils/cloudflare.ts` (`getDB()`, `getBucket()`). *(Note: during zero-downtime migration on `feat/workers-migration`, `master` still serves the live Cloudflare Pages site until Worker secrets & custom domain cutover are complete.)*
 
 ## Security Requirements
 
@@ -25,7 +25,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - Shipping: Address validation via Shippo API before rate fetching — rejects invalid addresses, auto-corrects when USPS provides fixes
 - Bulk status cap: 500 orders max per operation
 - CSV limits: 5MB / 10k records max
-- CI: blocking production-deps critical audit via `npm audit --omit=dev --json | node .github/audit-gate.mjs` — fails on any CRITICAL runtime advisory not listed in `.github/audit-allowlist.json` (currently 21 allowlisted `next@16.2.6` + `@auth/core@0.41.2`/`next-auth@beta.31` advisories, plus 8 newly-published `next@16.2.6` advisories — 29 total — causing the gate to currently fail until migration off `@cloudflare/next-on-pages` or explicit triage). A separate non-blocking full-tree `npm audit --audit-level=critical` surfaces dev-toolchain advisories (e.g. `tar` under `@cloudflare/next-on-pages`) without failing the build.
+- CI: blocking production-deps critical audit via `npm audit --omit=dev --json | node .github/audit-gate.mjs` passes with an **empty** `.github/audit-allowlist.json` (`allow: []`) now that `next@16.5.1` and `next-auth@5.0.0-beta.32` run on Workers. A separate non-blocking full-tree `npm audit --audit-level=critical` runs informationally.
 ## UI Conventions
 
 - Tailwind CSS with `font-black`, uppercase tracking
@@ -77,7 +77,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 36. **Axiom Observability & Global Client Error Boundary**: Upgraded `logger.ts` (`waitUntil` flushing, `log.batch()`, 2.5s timeout + `!res.ok` reporting, secret redaction, `userEmail` normalization, `env`/`commit` tags, protected system fields, `meta` cap), deduplicated 6 route `sanitizeError()` functions into `src/utils/sanitizeError.ts`, upgraded `trace.ts` to CSPRNG `PF-XXXX-XXXX`, batched `/api/telemetry`, and added global `window` error/rejection listeners + `src/app/error.tsx` boundary. See `STATUS.md` #39.
 
 ### Pending / Future
-- **Migrate off `@cloudflare/next-on-pages`** (deprecated; peer-caps Next at 15.5.2, so the app is pinned to an unpatchable `next@16.2.6` + `next-auth@5.0.0-beta.31`, with 21 allowlisted + 8 newly-published framework/Auth.js advisories — 29 total). Moving to OpenNext or vinext on **Workers** unblocks patched Next ≥16.4.5 and `@auth/core` ≥0.41.3 and lets the audit allowlist be emptied.
+- **Migrate off `@cloudflare/next-on-pages`** — migrated to `@opennextjs/cloudflare` on Cloudflare Workers on `feat/workers-migration` (`next@16.5.1`, `next-auth@5.0.0-beta.32`, `.github/audit-allowlist.json` emptied); finalize production secrets + custom domain cutover (`printfrenzy.rusticgraphiccreations.com`).
 - Email notifications for critical stage transitions
 - Barcode/QR support on packing slips for scan-based status updates
 - Cloudflare WAF rate-limiting rules (dashboard-level) as an alternative to the D1-backed limiter — note: the Workers `[[ratelimits]]` binding is NOT supported on Cloudflare Pages
@@ -138,6 +138,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/components/AutoRefreshControl.tsx` — isolated countdown timer & auto-refresh selector (pauses when tab hidden)
 
 ### Utilities
+- `src/utils/cloudflare.ts` — `getCloudflareEnv()`, `getDB()`, `getBucket()` async Workers bindings helpers via `@opennextjs/cloudflare`
 - `src/utils/hashUtils.ts` — PBKDF2 100k iterations
 - `src/utils/logger.ts` — `waitUntil`-backed Axiom integration (`log.info`/`warn`/`error`/`batch`, 2.5s timeout, redaction, `env`/`commit` tags)
 - `src/utils/sanitizeError.ts` — shared 500 error logger & sanitized response builder across API routes
@@ -158,10 +159,10 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - **CSV Import Dedup**: the dedup key is `order_number|source_order_number + customer_name + product_name + variant + quantity` compared case-insensitively. The original Wix order number is stored in `source_order_number` so future exports of the same orders are flagged as already imported even after the batch name replaces `order_number`.
 
 ### Config, Scripts & CI
-- `next.config.ts`, `wrangler.toml`, `scripts/seed-admin.mjs` — Next image allowlist, Cloudflare bindings/migrations config, PBKDF2 admin seed script
-- `.github/workflows/security-scan.yml` — Gitleaks + Semgrep/Trivy (informational, SARIF uploads skip-if-absent) + the blocking audit below
+- `next.config.ts`, `open-next.config.ts`, `wrangler.toml`, `scripts/seed-admin.mjs` — Next image/header config + dev proxy, OpenNext Workers config, Wrangler Workers bindings (`DB`, `BUCKET`, `ASSETS`), PBKDF2 admin seed script
+- `.github/workflows/security-scan.yml` — Gitleaks + Semgrep/Trivy (informational, Trivy pinned `@0.30.0`) + blocking production audit below
 - `.github/audit-gate.mjs` — dependency-free production-critical audit gate; reads `npm audit --omit=dev --json`, fails on any critical not allowlisted
-- `.github/audit-allowlist.json` — the 21 pinned `next@16.2.6` + `@auth/core@0.41.2` advisories (removal condition = migrate off next-on-pages; 8 newly-published `next@16.2.6` advisories also currently open)
+- `.github/audit-allowlist.json` — emptied (`allow: []`) following Phase 3 migration to `@opennextjs/cloudflare` Workers with `next@16.5.1` + `next-auth@5.0.0-beta.32`
 - `README.md`, `STATUS.md`, `AGENTS.md` — project documentation
 
 ## Workflow Rules

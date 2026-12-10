@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { log } from '@/utils/logger';
 import { isRateLimited } from '@/utils/rateLimiter';
 import { sanitizeError as sharedSanitizeError } from '@/utils/sanitizeError';
-
-export const runtime = 'edge';
+import { getDB } from '@/utils/cloudflare';
 
 const MAX_WEBHOOK_BYTES = 1024 * 1024; // 1MB
 
@@ -75,7 +74,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Webhook not configured" }, { status: 503 });
   }
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   if (db) {
     const limited = await isRateLimited(db, req, "wix_webhook", 60, 60);
     if (limited) {

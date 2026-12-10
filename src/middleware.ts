@@ -2,18 +2,15 @@ import { auth } from "@/auth";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { isRateLimited } from "@/utils/rateLimiter";
+import { getDB } from "@/utils/cloudflare";
 
-// Cloudflare Pages requires the Edge runtime, and Next's middleware API expects the
-// explicit "experimental-edge" value (plain "edge" is rejected for middleware). Keep as-is.
-export const runtime = "experimental-edge";
-
-export default async function proxy(request: NextRequest) {
+export default async function middleware(request: NextRequest) {
   const isLoginPage = request.nextUrl.pathname === "/login";
   const isCredentialsLogin = request.nextUrl.pathname === "/api/auth/callback/credentials" && request.method === "POST";
 
   // Rate limit credentials login
   if (isCredentialsLogin) {
-    const db = (process.env as unknown as { DB: D1Database }).DB;
+    const db = await getDB();
     if (db) {
       const limited = await isRateLimited(db, request, "login", 5, 60, true); // 5 attempts per 60s, fail-closed
       if (limited) {

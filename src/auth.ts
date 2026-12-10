@@ -2,6 +2,7 @@ import NextAuth, { type DefaultSession } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { verifyPassword } from "@/utils/hashUtils";
 import { log } from "@/utils/logger";
+import { getDB } from "@/utils/cloudflare";
 
 // Module augmentation to add 'role' to the session and user types
 declare module "next-auth" {
@@ -18,7 +19,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     Credentials({
       async authorize(credentials, request) {
         try {
-          const db = (process.env as unknown as { DB: D1Database }).DB;
+          const db = await getDB();
           if (!db) return null;
 
           const ip = request?.headers?.get('cf-connecting-ip')

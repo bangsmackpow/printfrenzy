@@ -3,8 +3,7 @@ import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 const VALID_STAGES = ['RECEIVED', 'ORDERING', 'PRINTING', 'STAGING', 'PRODUCTION', 'COMPLETED', 'ARCHIVED'];
 
@@ -25,7 +24,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   const email = user.email;
 
   if (slug?.[0] === 'subscribe') {
@@ -75,7 +74,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
   const email = user.email;
 
   if (slug?.[0] === 'subscribe') {

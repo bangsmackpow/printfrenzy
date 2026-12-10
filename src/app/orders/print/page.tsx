@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback } from 'react';
+import { useEffect, useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
@@ -35,32 +35,30 @@ function PrintContent() {
   const orderNumber = searchParams.get('order_number');
   const customerFilter = searchParams.get('customer');
 
-  const fetchDetails = useCallback(async () => {
-    setLoading(true);
-    try {
-      const url = orderNumber 
-        ? `/api/orders/details?order_number=${encodeURIComponent(orderNumber)}`
-        : `/api/orders/details`;
-      const res = await fetch(url);
-      if (res.ok) {
-        let data: Order[] = await res.json();
-        if (customerFilter) {
-            data = data.filter((item) => item.customer_name === customerFilter);
-        }
-        setItems(data);
-        const batches = new Set<string>(data.map((item) => item.order_number || 'MANUAL-JOBS'));
-        setSelectedBatches(batches);
-      }
-    } catch (err) {
-      logClient.error('print_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setLoading(false);
-    }
-  }, [orderNumber, customerFilter]);
-
   useEffect(() => {
-    fetchDetails();
-  }, [fetchDetails]);
+    let ignore = false;
+    (async () => {
+      try {
+        const url = orderNumber
+          ? `/api/orders/details?order_number=${encodeURIComponent(orderNumber)}`
+          : `/api/orders/details`;
+        const res = await fetch(url);
+        if (!ignore && res.ok) {
+          let data: Order[] = await res.json();
+          if (customerFilter) {
+            data = data.filter((item) => item.customer_name === customerFilter);
+          }
+          setItems(data);
+          setSelectedBatches(new Set<string>(data.map((item) => item.order_number || 'MANUAL-JOBS')));
+        }
+      } catch (err) {
+        logClient.error('print_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        if (!ignore) setLoading(false);
+      }
+    })();
+    return () => { ignore = true; };
+  }, [orderNumber, customerFilter]);
 
   // Group by order_number
   const grouped = items.reduce((acc, item) => {

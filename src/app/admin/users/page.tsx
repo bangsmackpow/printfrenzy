@@ -48,12 +48,35 @@ export default function AdminUsersPage() {
   useEffect(() => {
     if (status === 'unauthenticated') {
       router.push('/login');
-    } else if (session && (session.user as { role?: string })?.role !== 'ADMIN' && (session.user as { role?: string })?.role !== 'MANAGER') {
-      router.push('/dashboard');
-    } else if (session) {
-      fetchUsers();
+      return;
     }
-  }, [session, status, router, fetchUsers]);
+    if (session && (session.user as { role?: string })?.role !== 'ADMIN' && (session.user as { role?: string })?.role !== 'MANAGER') {
+      router.push('/dashboard');
+      return;
+    }
+    if (!session) return;
+
+    let ignore = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/admin/users');
+        if (!ignore) {
+          if (res.ok) {
+            setUsers(await res.json());
+          } else {
+            const data = await res.json().catch(() => ({}));
+            setFeedback({ type: 'err', msg: data.error || 'Failed to load staff accounts.' });
+          }
+        }
+      } catch (err) {
+        if (!ignore) setFeedback({ type: 'err', msg: 'Network error loading staff accounts.' });
+        logClient.error('admin_users_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        if (!ignore) setLoading(false);
+      }
+    })();
+    return () => { ignore = true; };
+  }, [session, status, router]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();

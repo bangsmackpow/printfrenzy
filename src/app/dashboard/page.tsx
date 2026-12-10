@@ -60,18 +60,6 @@ function DashboardContent() {
   const [showSubscriptions, setShowSubscriptions] = useState(false);
   const [subscriptions, setSubscriptions] = useState<string[]>([]);
 
-  const fetchSubscriptions = useCallback(async () => {
-    try {
-      const res = await fetch('/api/notifications/subscribe');
-      if (res.ok) {
-        const data = await res.json();
-        setSubscriptions(data.map((s: { stage: string }) => s.stage));
-      }
-    } catch (err) {
-      logClient.error('dashboard_fetch_subscriptions_failed', { error: err instanceof Error ? err.message : String(err) });
-    }
-  }, []);
-
   const toggleSubscription = async (stage: OrderStatus) => {
     const isSubscribed = subscriptions.includes(stage);
     try {
@@ -136,11 +124,40 @@ function DashboardContent() {
   useEffect(() => {
     if (authStatus === 'unauthenticated') {
       router.push('/login');
-    } else if (authStatus === 'authenticated') {
-      fetchItems();
-      fetchSubscriptions();
+      return;
     }
-  }, [authStatus, router, fetchItems, fetchSubscriptions]);
+    if (authStatus !== 'authenticated') return;
+
+    let ignore = false;
+    (async () => {
+      try {
+        const [ordersRes, subsRes] = await Promise.all([
+          fetch('/api/orders'),
+          fetch('/api/notifications/subscribe'),
+        ]);
+        if (!ignore) {
+          if (ordersRes.ok) {
+            setItems(await ordersRes.json());
+            setActionError(null);
+          } else {
+            setActionError('Failed to load production queue. Please retry.');
+          }
+          if (subsRes.ok) {
+            const sData = await subsRes.json();
+            if (Array.isArray(sData)) {
+              setSubscriptions(sData.map((s: { stage: string }) => s.stage));
+            }
+          }
+        }
+      } catch (err) {
+        logClient.error('dashboard_initial_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+        if (!ignore) setActionError('Network error while loading production queue.');
+      } finally {
+        if (!ignore) setLoading(false);
+      }
+    })();
+    return () => { ignore = true; };
+  }, [authStatus, router]);
 
   const updateStatus = async (orderId: string, newStatus: OrderStatus) => {
     setActionError(null);

@@ -5,8 +5,7 @@ import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { R2_PUBLIC_URL } from "@/utils/config";
 import { sanitizeError as sharedSanitizeError } from "@/utils/sanitizeError";
-
-export const runtime = 'edge';
+import { getDB } from "@/utils/cloudflare";
 
 const VALID_ROLES = ['ADMIN', 'MANAGER', 'USER'] as const;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -16,7 +15,7 @@ const sanitizeError = (e: unknown, context: Record<string, unknown> = {}) =>
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   // H5: single live-D1 lookup for role + revocation check.
   const user = await getCurrentUser();
@@ -119,7 +118,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   // H5: single live-D1 lookup for role + revocation check.
   const user = await getCurrentUser();
@@ -296,7 +295,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ slu
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ slug?: string[] }> }) {
   const { slug } = await params;
-  const db = (process.env as unknown as { DB: D1Database }).DB;
+  const db = await getDB();
 
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

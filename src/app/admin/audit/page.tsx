@@ -57,18 +57,6 @@ export default function AuditAdmin() {
     }
   }, [filterActionType, filterUser]);
 
-  const fetchUsers = async () => {
-    try {
-      const res = await fetch('/api/admin/audit/users');
-      if (res.ok) {
-        const data = await res.json();
-        setUsers(data.map((u: { user_email: string }) => u.user_email));
-      }
-    } catch (err) {
-      logClient.error('admin_audit_users_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
   const fetchStats = async () => {
     try {
       const res = await fetch('/api/admin/stats');
@@ -81,13 +69,47 @@ export default function AuditAdmin() {
   };
 
   useEffect(() => {
-    fetchUsers();
-    fetchStats();
+    let ignore = false;
+    (async () => {
+      try {
+        const [uRes, sRes] = await Promise.all([
+          fetch('/api/admin/audit/users'),
+          fetch('/api/admin/stats'),
+        ]);
+        if (!ignore && uRes.ok) {
+          const data = await uRes.json();
+          setUsers(data.map((u: { user_email: string }) => u.user_email));
+        }
+        if (!ignore && sRes.ok) {
+          setStats(await sRes.json());
+        }
+      } catch (err) {
+        logClient.error('admin_audit_meta_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return () => { ignore = true; };
   }, []);
 
   useEffect(() => {
-    fetchLogs();
-  }, [fetchLogs]);
+    let ignore = false;
+    (async () => {
+      try {
+        const params = new URLSearchParams();
+        if (filterActionType) params.set('action_type', filterActionType);
+        if (filterUser) params.set('user_email', filterUser);
+        params.set('limit', '100');
+        const res = await fetch(`/api/admin/audit?${params.toString()}`);
+        if (!ignore && res.ok) {
+          setLogs(await res.json());
+        }
+      } catch (err) {
+        logClient.error('admin_audit_fetch_failed', { error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        if (!ignore) setLoading(false);
+      }
+    })();
+    return () => { ignore = true; };
+  }, [filterActionType, filterUser]);
 
   const clearFilters = () => {
     setFilterActionType('');
