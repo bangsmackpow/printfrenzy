@@ -51,6 +51,7 @@ export const config = {
     '/admin/:path*',
     '/import',
     '/settings',
+    '/vinyl-calculator',
     '/api/auth/callback/credentials'
   ],
 };

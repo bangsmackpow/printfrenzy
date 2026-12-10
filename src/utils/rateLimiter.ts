@@ -27,18 +27,20 @@ export async function isRateLimited(
   const cutoff = now - durationSeconds;
 
   try {
-    // Batch: cleanup only this requester's expired rows (not the whole table),
-    // record the request, then count within the window. Targeted cleanup keeps
-    // the query indexed and avoids full-table scans on every request.
-    // INSERT OR IGNORE: (ip, endpoint, timestamp) is the PK at 1-second granularity,
-    // so concurrent same-second requests would otherwise collide, abort the whole
-    // batch, and (with the fail-open catch) bypass the limit entirely. Ignoring the
-    // duplicate keeps the batch intact and the count correct.
-    const results = (await db.batch([
+    const statements: D1PreparedStatement[] = [
       db.prepare("DELETE FROM rate_limits WHERE ip = ? AND endpoint = ? AND timestamp < ?").bind(ip, endpoint, cutoff),
-      db.prepare("INSERT OR IGNORE INTO rate_limits (ip, endpoint, timestamp) VALUES (?, ?, ?)").bind(ip, endpoint, now),
-      db.prepare("SELECT COUNT(*) as count FROM rate_limits WHERE ip = ? AND endpoint = ? AND timestamp > ?").bind(ip, endpoint, cutoff)
-    ])) as Array<{ results?: Array<{ count: number }> }>;
+      db.prepare("INSERT INTO rate_limits (id, ip, endpoint, timestamp) VALUES (?, ?, ?, ?)").bind(crypto.randomUUID(), ip, endpoint, now),
+      db.prepare("SELECT COUNT(*) as count FROM rate_limits WHERE ip = ? AND endpoint = ? AND timestamp > ?").bind(ip, endpoint, cutoff),
+    ];
+
+    // Opportunistically prune globally expired rows from one-off IPs (~5% of requests)
+    if (Math.random() < 0.05) {
+      statements.push(
+        db.prepare("DELETE FROM rate_limits WHERE timestamp < ?").bind(now - 3600)
+      );
+    }
+
+    const results = (await db.batch(statements)) as Array<{ results?: Array<{ count: number }> }>;
 
     const count = results[2]?.results?.[0]?.count || 0;
 

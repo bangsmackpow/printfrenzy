@@ -1,15 +1,16 @@
 "use client";
 
-import { useEffect, useState, Suspense, useCallback, useRef } from 'react';
+import { useEffect, useState, Suspense, useCallback, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { getPrinterQualityImage } from '@/utils/wixUtils';
 import { logClient } from '@/utils/clientLogger';
 import { useSession, signOut } from "next-auth/react";
 import Image from 'next/image';
-import { ToastNotifications, useNotifications } from '@/components/ToastNotifications';
+import { ToastNotifications } from '@/components/ToastNotifications';
 import { ImageLightbox } from '@/components/ImageLightbox';
 import { ItemDetailModal } from '@/components/ItemDetailModal';
 import { PriorityBadge } from '@/components/PriorityBadge';
+import { DeleteConfirmModal, DeleteTarget } from '@/components/DeleteConfirmModal';
 
 type OrderStatus = 'RECEIVED' | 'ORDERING' | 'PRINTING' | 'STAGING' | 'PRODUCTION' | 'COMPLETED' | 'ARCHIVED';
 
@@ -58,9 +59,9 @@ function DashboardContent() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lightboxImages, setLightboxImages] = useState<string[] | null>(null);
   const [detailItem, setDetailItem] = useState<Order | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [showSubscriptions, setShowSubscriptions] = useState(false);
   const [subscriptions, setSubscriptions] = useState<string[]>([]);
-  const { notifications, dismissNotification, dismissAll, pollNotifications } = useNotifications();
 
   const fetchSubscriptions = useCallback(async () => {
     try {
@@ -92,8 +93,10 @@ function DashboardContent() {
     }
   };
 
-  const handleNotificationClick = useCallback((notification: any) => {
-    setFilter(notification.to_stage);
+  const handleNotificationClick = useCallback((notification: { to_stage: string }) => {
+    if (STAGES.includes(notification.to_stage as OrderStatus)) {
+      setFilter(notification.to_stage as OrderStatus);
+    }
   }, []);
 
   const fetchItems = useCallback(async (silent = false) => {
@@ -249,37 +252,70 @@ function DashboardContent() {
     }
   };
 
-  const deleteGroup = async (orderNumber: string, itemCount: number) => {
-    if (!confirm(`⚠️ This will permanently delete ALL ${itemCount} items in Batch #${orderNumber}.\n\nThis cannot be undone.`)) return;
+  const executeDelete = async (): Promise<string | null> => {
+    if (!deleteTarget) return null;
     try {
-      const res = await fetch(`/api/orders/delete?order_number=${orderNumber}`, { method: 'DELETE' });
-      if (res.ok) {
-        setItems(prev => prev.filter(item => item.order_number !== orderNumber));
-      } else {
-        const data = await res.json();
-        alert(`Delete failed: ${data.error}`);
+      if (deleteTarget.mode === 'batch') {
+        const res = await fetch(
+          `/api/orders/delete?order_number=${encodeURIComponent(deleteTarget.orderNumber)}`,
+          { method: 'DELETE' }
+        );
+        if (res.ok) {
+          const removedIds = new Set(
+            items.filter(i => i.order_number === deleteTarget.orderNumber).map(i => i.id)
+          );
+          setItems(prev => prev.filter(item => item.order_number !== deleteTarget.orderNumber));
+          setSelectedIds(prev => prev.filter(id => !removedIds.has(id)));
+          setDetailItem(prev => (prev && prev.order_number === deleteTarget.orderNumber ? null : prev));
+          setDeleteTarget(null);
+          return null;
+        }
+        const data = await res.json().catch(() => ({}));
+        return data.error || 'Delete failed';
       }
+
+      const targetId = deleteTarget.item.id;
+      const res = await fetch(
+        `/api/orders/delete?id=${encodeURIComponent(targetId)}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok) {
+        setItems(prev => prev.filter(item => item.id !== targetId));
+        setSelectedIds(prev => prev.filter(id => id !== targetId));
+        setDetailItem(prev => (prev && prev.id === targetId ? null : prev));
+        setDeleteTarget(null);
+        return null;
+      }
+      const data = await res.json().catch(() => ({}));
+      return data.error || 'Delete failed';
     } catch (err) {
-      logClient.error('dashboard_delete_batch_failed', { orderNumber, error: err instanceof Error ? err.message : String(err) });
-      alert("Delete failed. Check with an administrator.");
+      logClient.error(
+        deleteTarget.mode === 'batch' ? 'dashboard_delete_batch_failed' : 'dashboard_delete_item_failed',
+        {
+          orderNumber: deleteTarget.mode === 'batch' ? deleteTarget.orderNumber : deleteTarget.item.order_number,
+          id: deleteTarget.mode === 'item' ? deleteTarget.item.id : undefined,
+          error: err instanceof Error ? err.message : String(err),
+        }
+      );
+      return 'Network error while deleting. Please try again.';
     }
   };
 
-  const deleteItem = async (id: string, orderNumber: string) => {
-    if (!confirm(`Delete this item from Batch #${orderNumber}?`)) return;
-    try {
-      const res = await fetch(`/api/orders/delete?id=${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        setItems(prev => prev.filter(item => item.id !== id));
-      } else {
-        const data = await res.json();
-        alert(`Delete failed: ${data.error}`);
+  const batchStatsByOrderNum = useMemo(() => {
+    const map: Record<string, { total: number; stages: Record<string, number> }> = {};
+    for (const item of items) {
+      if (!map[item.order_number]) {
+        map[item.order_number] = { total: 0, stages: {} };
       }
-    } catch (err) {
-      logClient.error('dashboard_delete_item_failed', { id, orderNumber, error: err instanceof Error ? err.message : String(err) });
-      alert("Delete failed. Check with an administrator.");
+      map[item.order_number].total += 1;
+      map[item.order_number].stages[item.status] = (map[item.order_number].stages[item.status] || 0) + 1;
     }
-  };
+    return map;
+  }, [items]);
+
+  const userRole = (session?.user as { role?: string })?.role;
+  const isAdmin = userRole === 'ADMIN';
+  const canDeleteItem = userRole === 'ADMIN' || userRole === 'MANAGER';
 
   if (authStatus === 'loading' || loading) {
     return (
@@ -411,7 +447,7 @@ function DashboardContent() {
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-lg font-black text-slate-900 uppercase italic">Notify Me When Orders Move To...</h3>
-              <p className="text-xs text-slate-400 font-medium mt-1">You'll get a popup when someone moves an order to a subscribed stage.</p>
+              <p className="text-xs text-slate-400 font-medium mt-1">You&apos;ll get a popup when someone moves an order to a subscribed stage.</p>
             </div>
             <button onClick={() => setShowSubscriptions(false)} className="text-slate-400 hover:text-slate-600">
               <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
@@ -473,13 +509,14 @@ function DashboardContent() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-16">
-          {orderedGroups.map(({ orderNum, rows: items }) => {
-            const groupIds = items.map(i => i.id);
+          {orderedGroups.map(({ orderNum, rows: stageItems }) => {
+            const groupIds = stageItems.map(i => i.id);
             const isGroupSelected = groupIds.every(id => selectedIds.includes(id));
-            const batchPriority = !!items[0]?.batch_is_priority;
-            const batchPriorityBy = items[0]?.batch_priority_by;
-            const batchPriorityAt = items[0]?.batch_priority_at;
-            const batchPriorityNote = items[0]?.batch_priority_note;
+            const batchPriority = !!stageItems[0]?.batch_is_priority;
+            const batchPriorityBy = stageItems[0]?.batch_priority_by;
+            const batchPriorityAt = stageItems[0]?.batch_priority_at;
+            const batchPriorityNote = stageItems[0]?.batch_priority_note;
+            const batchStats = batchStatsByOrderNum[orderNum] || { total: stageItems.length, stages: {} };
             
             return (
               <section key={orderNum} className="group/section">
@@ -502,7 +539,11 @@ function DashboardContent() {
                     <h2 className="text-4xl font-black text-blue-600 tracking-tighter italic uppercase flex items-center gap-4">
                         Batch: {orderNum}
                         <span className="text-slate-200 font-normal">/</span>
-                        <span className="text-blue-600 text-2xl">#{items.length} Items</span>
+                        <span className="text-blue-600 text-2xl">
+                          {stageItems.length < batchStats.total
+                            ? `#${stageItems.length} Shown · ${batchStats.total} Total`
+                            : `#${stageItems.length} ${stageItems.length === 1 ? 'Item' : 'Items'}`}
+                        </span>
                     </h2>
                   </div>
 
@@ -526,30 +567,35 @@ function DashboardContent() {
                         at={batchPriorityAt}
                         note={batchPriorityNote}
                         showText
-                        onClick={() => router.push(`/orders/details?order_number=${orderNum}`)}
+                        onClick={() => router.push(`/orders/details?order_number=${encodeURIComponent(orderNum)}`)}
                         label="Priority"
                       />
                     )}
                     <button 
-                        onClick={() => router.push(`/orders/details?order_number=${orderNum}`)}
+                        onClick={() => router.push(`/orders/details?order_number=${encodeURIComponent(orderNum)}`)}
                         className="px-6 py-3 bg-white border border-slate-200 text-slate-900 rounded-2xl font-black uppercase text-[10px] tracking-widest hover:border-blue-200 hover:text-blue-600 transition-all shadow-sm"
                     >
                         View Full Details
                     </button>
-                    {(session?.user as { role?: string })?.role === 'ADMIN' || (session?.user as { role?: string })?.role === 'MANAGER' ? (
+                    {isAdmin && (
                         <button 
-                            onClick={() => deleteGroup(orderNum, items.length)}
-                            className="px-4 py-3 bg-red-50 border border-red-200 text-red-400 rounded-2xl hover:text-red-600 hover:border-red-300 hover:bg-red-100 transition-all shadow-sm font-black uppercase text-[9px] tracking-widest"
-                            title="Delete entire batch"
+                            onClick={() => setDeleteTarget({
+                              mode: 'batch',
+                              orderNumber: orderNum,
+                              totalCount: batchStats.total,
+                              stageBreakdown: batchStats.stages,
+                            })}
+                            className="px-4 py-3 bg-red-50 border border-red-200 text-red-500 rounded-2xl hover:text-red-700 hover:border-red-300 hover:bg-red-100 transition-all shadow-sm font-black uppercase text-[9px] tracking-widest"
+                            title={`Delete entire batch (${batchStats.total} items across all stages)`}
                         >
-                            Delete Batch ({items.length})
+                            Delete Batch ({batchStats.total})
                         </button>
-                    ) : null}
+                    )}
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-8">
-                  {items.map((item) => (
+                  {stageItems.map((item) => (
                     <div 
                       key={item.id} 
                       className={`group relative bg-white rounded-[2rem] border-2 transition-all duration-500 flex flex-col overflow-hidden ${
@@ -661,11 +707,13 @@ function DashboardContent() {
                           {item.is_priority ? 'Priority Item' : 'Mark Priority'}
                         </button>
 
-                        {((session?.user as { role?: string })?.role === 'ADMIN' || (session?.user as { role?: string })?.role === 'MANAGER') && (
+                        {canDeleteItem && (
                           <button
-                            onClick={(e) => { e.stopPropagation(); deleteItem(item.id, orderNum); }}
-                            className="mb-4 w-full py-2 bg-red-50 border border-red-100 text-red-400 rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-red-100 hover:text-red-600 hover:border-red-200 transition-all opacity-0 group-hover:opacity-100"
+                            onClick={(e) => { e.stopPropagation(); setDeleteTarget({ mode: 'item', item }); }}
+                            className="mb-4 w-full py-2 bg-red-50/80 border border-red-200/80 text-red-600 rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-red-100 hover:border-red-300 transition-all flex items-center justify-center gap-1.5"
+                            title="Remove only this item"
                           >
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h14" /></svg>
                             Remove Item
                           </button>
                         )}
@@ -720,6 +768,13 @@ function DashboardContent() {
           />
         ) : null;
       })()}
+      {deleteTarget && (
+        <DeleteConfirmModal
+          target={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={executeDelete}
+        />
+      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from "@/auth";
+import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 import { isRateLimited } from "@/utils/rateLimiter";
@@ -8,19 +8,20 @@ import { R2_PUBLIC_URL } from "@/utils/config";
 export const runtime = 'edge';
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = [
-  'image/png', 
-  'image/jpeg', 
-  'image/webp', 
-  'image/gif', 
-  'application/pdf', 
-  'image/heic', 
-  'image/heif', 
-  'image/avif', 
-  'image/svg+xml', 
-  'image/bmp', 
-  'image/tiff'
-];
+const MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'application/pdf': 'pdf',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/tiff': 'tiff',
+};
+
 // Each mime maps to a list of acceptable signatures. A signature is a byte pattern
 // plus the offset it must appear at (webp's "WEBP" tag lives at byte 8, not 0).
 type MagicSignature = { bytes: number[]; offset: number };
@@ -34,7 +35,7 @@ const MAGIC_BYTES: Record<string, MagicSignature[]> = {
   'application/pdf': [{ bytes: [0x25, 0x50, 0x44, 0x46], offset: 0 }], // %PDF
 };
 
-async function sanitizeError(e: unknown, context: Record<string, any> = {}): Promise<NextResponse> {
+async function sanitizeError(e: unknown, context: Record<string, unknown> = {}): Promise<NextResponse> {
   const traceId = generateTraceId();
   const message = e instanceof Error ? e.message : "Unknown error";
   await log.error("Upload process failed", { traceId, error: message, ...context });
@@ -42,15 +43,19 @@ async function sanitizeError(e: unknown, context: Record<string, any> = {}): Pro
 }
 
 function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
-  // Bypass complex/variable containers that can't be reliably sniffed by prefix.
-  if (
-    mimeType === 'image/heic' || 
-    mimeType === 'image/heif' || 
-    mimeType === 'image/avif' || 
-    mimeType === 'image/svg+xml'
-  ) return true;
-
   const bytes = new Uint8Array(buffer);
+
+  // ISOBMFF containers (HEIC/HEIF/AVIF) carry "ftyp" at byte offset 4.
+  if (mimeType === 'image/heic' || mimeType === 'image/heif' || mimeType === 'image/avif') {
+    if (bytes.length < 12) return false;
+    return bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+  }
+
+  if (mimeType === 'image/svg+xml') {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    return /<svg[\s>]/i.test(text);
+  }
+
   const signatures = MAGIC_BYTES[mimeType];
   // Fail-closed: any whitelisted type we don't have a signature for is rejected,
   // rather than accepted because a client lied about its content-type.
@@ -59,6 +64,7 @@ function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
   // webp must match BOTH the RIFF prefix and the WEBP tag; other types have a
   // single required signature, so matching any entry is sufficient.
   const allMatch = (sigs: MagicSignature[]) => sigs.every((sig) => {
+    if (bytes.length < sig.offset + sig.bytes.length) return false;
     for (let i = 0; i < sig.bytes.length; i++) {
       if (bytes[sig.offset + i] !== sig.bytes[i]) return false;
     }
@@ -71,9 +77,17 @@ function validateMagicBytes(buffer: ArrayBuffer, mimeType: string): boolean {
   return signatures.some((sig) => allMatch([sig]));
 }
 
+function sanitizeSvg(svgText: string): string {
+  return svgText
+    .replace(/<(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|link|meta)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(xlink:href|href|src|action)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, '');
+}
+
 export async function POST(req: NextRequest) {
-  const session = await auth();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const db = (process.env as unknown as { DB: D1Database }).DB;
   if (db) {
@@ -83,7 +97,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const userEmail = session.user?.email || "unknown";
+  const userEmail = user.email;
 
   try {
     const formData = await req.formData();
@@ -108,7 +122,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `File too large (max ${MAX_FILE_SIZE / (1024 * 1024)}MB)` }, { status: 400 });
     }
 
-    if (!ALLOWED_MIME_TYPES.includes(file.type)) {
+    const ext = MIME_TO_EXT[file.type];
+    if (!ext) {
       await log.warn("Upload rejected: Invalid type", fileContext);
       return NextResponse.json({ error: "File type not allowed" }, { status: 400 });
     }
@@ -119,17 +134,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Configuration error" }, { status: 500 });
     }
 
-    const buffer = await file.arrayBuffer();
-    if (!validateMagicBytes(buffer, file.type)) {
+    const rawBuffer = await file.arrayBuffer();
+    if (!validateMagicBytes(rawBuffer, file.type)) {
       await log.warn("Upload rejected: Magic byte mismatch", fileContext);
       return NextResponse.json({ error: "File content does not match declared type" }, { status: 400 });
     }
 
-    const ext = file.name.split('.').pop() || 'bin';
+    let uploadBody: ArrayBuffer | string = rawBuffer;
+    const isSvg = file.type === 'image/svg+xml';
+    if (isSvg) {
+      uploadBody = sanitizeSvg(new TextDecoder('utf-8', { fatal: false }).decode(rawBuffer));
+    }
+
     const key = `uploads/${crypto.randomUUID()}.${ext}`;
-    
-    await bucket.put(key, buffer, {
-      httpMetadata: { contentType: file.type, cacheControl: 'public, max-age=31536000, immutable' }
+
+    await bucket.put(key, uploadBody, {
+      httpMetadata: {
+        contentType: file.type,
+        cacheControl: 'public, max-age=31536000, immutable',
+        ...(isSvg ? { contentDisposition: 'attachment' } : {}),
+      }
     });
 
     const publicUrl = `${R2_PUBLIC_URL}/${key}`;

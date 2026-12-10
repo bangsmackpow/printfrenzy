@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS shipments (
 CREATE TABLE IF NOT EXISTS shipment_locks (
     order_number TEXT NOT NULL,
     customer_name TEXT NOT NULL,
+    lock_token TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (order_number, customer_name)
 );
@@ -103,19 +104,23 @@ CREATE INDEX IF NOT EXISTS idx_notifications_poll ON notifications (user_email, 
 
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 CREATE INDEX IF NOT EXISTS idx_orders_order_number ON orders (order_number);
+CREATE INDEX IF NOT EXISTS idx_orders_source_order_number ON orders (source_order_number);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_is_priority ON orders (is_priority);
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action_type ON audit_logs (action_type);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_user_email ON audit_logs (user_email);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs (timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_order_id ON audit_logs (order_id);
 CREATE INDEX IF NOT EXISTS idx_shipments_order_number ON shipments (order_number);
+CREATE INDEX IF NOT EXISTS idx_shipments_order_customer_created ON shipments (order_number, customer_name, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS rate_limits (
-    ip TEXT,
-    endpoint TEXT,
-    timestamp INTEGER,
-    PRIMARY KEY (ip, endpoint, timestamp)
+    id TEXT PRIMARY KEY,
+    ip TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    timestamp INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_rate_limits_lookup ON rate_limits (ip, endpoint, timestamp);
 CREATE INDEX IF NOT EXISTS idx_rate_limits_timestamp ON rate_limits (timestamp);

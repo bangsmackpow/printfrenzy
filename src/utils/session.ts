@@ -24,7 +24,7 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
 
   try {
     const row = await db
-      .prepare("SELECT id, email, role FROM users WHERE email = ?")
+      .prepare("SELECT id, email, role FROM users WHERE LOWER(email) = LOWER(?)")
       .bind(sessionEmail)
       .first() as { id: string; email: string; role: string } | null;
 

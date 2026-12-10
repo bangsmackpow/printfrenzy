@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSession } from "next-auth/react";
 import { logClient } from '@/utils/clientLogger';
 
@@ -17,7 +17,7 @@ interface Notification {
   read: number;
   timestamp: string;
   type?: 'INFO' | 'ERROR';
-  errorDetails?: any;
+  errorDetails?: Record<string, unknown>;
   traceId?: string;
 }
 
@@ -25,12 +25,18 @@ interface ToastNotificationProps {
   onNotificationClick?: (notification: Notification) => void;
 }
 
-export function useNotifications(onNotificationClick?: (notification: Notification) => void) {
+function toSqliteUtc(d: Date): string {
+  return d.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+export function useNotifications() {
   const { data: session } = useSession();
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [lastPoll, setLastPoll] = useState<string>(new Date().toISOString());
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const lastPollRef = useRef<string | null>(null);
+  const seenIdsRef = useRef<Set<number>>(new Set());
 
-  const addError = useCallback((error: string, traceId?: string, details?: any) => {
+  const addError = useCallback((error: string, traceId?: string, details?: Record<string, unknown>) => {
     const id = Date.now();
     setNotifications(prev => [{
       id,
@@ -52,58 +58,80 @@ export function useNotifications(onNotificationClick?: (notification: Notificati
 
   const pollNotifications = useCallback(async () => {
     if (!session) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     try {
-      const res = await fetch(`/api/notifications/poll?since=${encodeURIComponent(lastPoll)}`);
+      const url = lastPollRef.current
+        ? `/api/notifications/poll?since=${encodeURIComponent(lastPollRef.current)}`
+        : '/api/notifications/poll';
+      const res = await fetch(url);
       if (res.ok) {
-        const data = await res.json();
-        if (data.length > 0) {
-          setNotifications(prev => [...data.map((n: any) => ({ ...n, type: 'INFO' })), ...prev]);
+        const data = (await res.json()) as Notification[];
+        const fresh = data.filter((n) => !seenIdsRef.current.has(n.id));
+        if (fresh.length > 0) {
+          fresh.forEach((n) => seenIdsRef.current.add(n.id));
+          setNotifications(prev => [...fresh.map((n) => ({ ...n, type: 'INFO' as const })), ...prev]);
         }
-        setLastPoll(new Date().toISOString());
+        lastPollRef.current = toSqliteUtc(new Date());
       }
     } catch (err) {
       logClient.error('notifications_poll_failed', { error: err instanceof Error ? err.message : String(err) });
     }
-  }, [session, lastPoll]);
+  }, [session]);
 
   useEffect(() => {
     if (!session) return;
-    const interval = setInterval(pollNotifications, 10000); // 10s for production
-    return () => clearInterval(interval);
+    void pollNotifications();
+    const interval = setInterval(() => {
+      void pollNotifications();
+    }, 10000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void pollNotifications();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [session, pollNotifications]);
 
   const dismissNotification = useCallback((id: number) => {
-    const notif = notifications.find(n => n.id === id);
-    setNotifications(prev => prev.filter(n => n.id !== id));
-    if (notif?.type !== 'ERROR') {
-      fetch('/api/notifications/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [id] }),
-      });
-    }
-  }, [notifications]);
+    setNotifications(prev => {
+      const target = prev.find(n => n.id === id);
+      if (target?.type !== 'ERROR') {
+        fetch('/api/notifications/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: [id] }),
+        }).catch((err) => {
+          logClient.error('notifications_mark_read_failed', { id, error: err instanceof Error ? err.message : String(err) });
+        });
+      }
+      return prev.filter(n => n.id !== id);
+    });
+  }, []);
 
   const dismissAll = useCallback(() => {
     setNotifications([]);
     fetch('/api/notifications/read', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: [] }),
+      body: JSON.stringify({}),
+    }).catch((err) => {
+      logClient.error('notifications_mark_all_read_failed', { error: err instanceof Error ? err.message : String(err) });
     });
   }, []);
 
-  return { notifications, dismissNotification, dismissAll, pollNotifications, addError };
+  return { notifications, dismissNotification, dismissAll, pollNotifications, addError, copiedId, setCopiedId };
 }
 
 export function ToastNotifications({ onNotificationClick }: ToastNotificationProps) {
-  const { notifications, dismissNotification, dismissAll } = useNotifications(onNotificationClick);
+  const { notifications, dismissNotification, dismissAll, copiedId, setCopiedId } = useNotifications();
 
   useEffect(() => {
-    // Listen for custom error events from global fetch wrapper or components
-    const handleGlobalError = (e: any) => {
-      if (e.detail) {
-        // This is handled by a separate context or event listener if needed
+    const handleGlobalError = (e: Event) => {
+      const custom = e as CustomEvent<unknown>;
+      if (custom.detail) {
+        // Reserved for global error event listeners
       }
     };
     window.addEventListener('pf-error', handleGlobalError);
@@ -122,7 +150,7 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
     ARCHIVED: 'bg-slate-400',
   };
 
-  const copyDiagnostic = (notif: Notification) => {
+  const copyDiagnostic = async (notif: Notification) => {
     const data = JSON.stringify({
       traceId: notif.traceId,
       error: notif.product_name,
@@ -130,8 +158,13 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
       timestamp: notif.timestamp,
       url: window.location.href
     }, null, 2);
-    navigator.clipboard.writeText(data);
-    alert("Diagnostic data copied to clipboard!");
+    try {
+      await navigator.clipboard.writeText(data);
+      setCopiedId(notif.id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch (err) {
+      logClient.error('notifications_copy_diag_failed', { error: err instanceof Error ? err.message : String(err) });
+    }
   };
 
   return (
@@ -140,7 +173,7 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
         {notifications.length > 1 && (
           <button
             onClick={dismissAll}
-            className="text-[10px] font-black uppercase tracking-widest text-slate-400 hover:text-slate-600 bg-white/80 backdrop-blur px-3 py-1.5 rounded-lg border border-slate-200"
+            className="text-[10px] font-black uppercase tracking-widest text-slate-500 hover:text-slate-700 dark:text-slate-300 dark:hover:text-white bg-white/90 dark:bg-slate-800/90 backdrop-blur px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700"
           >
             Dismiss All
           </button>
@@ -150,12 +183,14 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
         <div
           key={notif.id}
           className={`pointer-events-auto rounded-2xl shadow-2xl border p-5 animate-in slide-in-from-right-full fade-in duration-300 cursor-pointer hover:shadow-3xl transition-shadow ${
-            notif.type === 'ERROR' ? 'bg-red-50 border-red-200' : 'bg-white border-slate-200'
+            notif.type === 'ERROR'
+              ? 'bg-red-50 dark:bg-red-950/90 border-red-200 dark:border-red-800'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
           }`}
           onClick={() => {
             if (notif.type !== 'ERROR') {
-                dismissNotification(notif.id);
-                onNotificationClick?.(notif);
+              dismissNotification(notif.id);
+              onNotificationClick?.(notif);
             }
           }}
         >
@@ -170,30 +205,30 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
             <div className="flex-1 min-w-0">
               {notif.type === 'ERROR' ? (
                 <>
-                  <p className="text-sm font-black text-red-900 uppercase italic tracking-tighter">System Error</p>
-                  <p className="text-xs text-red-700 mt-1 font-bold">{notif.product_name}</p>
+                  <p className="text-sm font-black text-red-900 dark:text-red-100 uppercase italic tracking-tighter">System Error</p>
+                  <p className="text-xs text-red-700 dark:text-red-300 mt-1 font-bold">{notif.product_name}</p>
                   {notif.traceId && (
-                    <p className="text-[10px] font-black text-red-400 mt-2 uppercase tracking-widest">Support ID: {notif.traceId}</p>
+                    <p className="text-[10px] font-black text-red-500 mt-2 uppercase tracking-widest">Support ID: {notif.traceId}</p>
                   )}
-                  <button 
-                    onClick={(e) => { e.stopPropagation(); copyDiagnostic(notif); }}
+                  <button
+                    onClick={(e) => { e.stopPropagation(); void copyDiagnostic(notif); }}
                     className="mt-3 text-[9px] font-black uppercase tracking-widest bg-red-600 text-white px-3 py-1.5 rounded-lg hover:bg-slate-900 transition-colors"
                   >
-                    Copy Diagnostic Data
+                    {copiedId === notif.id ? 'Copied!' : 'Copy Diagnostic Data'}
                   </button>
                 </>
               ) : (
                 <>
-                  <p className="text-sm font-bold text-slate-900">
-                    <span className="text-slate-500 font-medium">{notif.moved_by}</span> moved{' '}
-                    <span className="text-blue-600">#{notif.order_number}</span>
+                  <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">{notif.moved_by}</span> moved{' '}
+                    <span className="text-blue-600 dark:text-blue-400">#{notif.order_number}</span>
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                     {notif.customer_name} — {notif.product_name}
                   </p>
                   <div className="flex items-center gap-2 mt-2">
                     <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">{notif.from_stage}</span>
-                    <svg className="h-3 w-3 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <svg className="h-3 w-3 text-slate-300 dark:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
                     </svg>
                     <span className={`text-[9px] font-black uppercase tracking-widest text-white px-2 py-0.5 rounded ${stageColors[notif.to_stage] || 'bg-slate-500'}`}>
@@ -204,11 +239,12 @@ export function ToastNotifications({ onNotificationClick }: ToastNotificationPro
               )}
             </div>
             <button
+              aria-label="Dismiss notification"
               onClick={(e) => {
                 e.stopPropagation();
                 dismissNotification(notif.id);
               }}
-              className="text-slate-300 hover:text-slate-500 flex-shrink-0"
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 flex-shrink-0"
             >
               <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

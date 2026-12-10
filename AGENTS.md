@@ -8,14 +8,14 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ## Architecture Decisions
 
-- **Real-time**: 5-second polling against D1 (Cloudflare Edge doesn't support WebSockets/long-lived connections)
+- **Real-time**: Configurable idle-aware queue polling (default 60s; options 60s/30s/5s/Off via `localStorage`) + 10-second notification polling against D1 (Cloudflare Edge doesn't support WebSockets/long-lived connections)
 - **Database**: Cloudflare D1 (serverless SQLite) — sufficient for this scale, no external streaming DB needed
 - **Auth**: PBKDF2 with 100k iterations, constant-time API key comparison
-- **Error Handling**: `sanitizeError()` helper on all API routes — logs real errors to **Axiom**, returns `"Internal server error"` to clients (never leak D1/schema internals)
+- **Error Handling**: `sanitizeError()` helper on core API routes (`orders`, `admin`, `shipping`, `notifications`, `upload`, `webhooks/wix`) — logs real errors to **Axiom**, returns `"Internal server error"` to clients (never leak D1/schema internals); `search`, `telemetry`, and `user` return sanitized generic errors directly.
 - **SQL**: Parameterized queries exclusively — no string interpolation
 - **Observability**: High-signal event streaming to Axiom via `src/utils/logger.ts`.
 - **Auth freshness**: `getCurrentUser()` (`src/utils/session.ts`) re-reads role from D1 on every privileged request (admin/orders/shipping-purchase) — JWT role is a hint only; deleted/demoted accounts are revoked immediately. Adds one indexed `users.email` read per authed request (accepted).
-- **Hosting / framework pinning**: Deployed on Cloudflare Pages via the **deprecated `@cloudflare/next-on-pages`** (build command `npx @cloudflare/next-on-pages@1` lives in the Pages project, not `package.json`; bindings + `compatibility_date` also come from the Pages project settings, not `wrangler.toml`). Its peer-caps (`next <=15.5.2`) and bundled `@vercel/next@4.12.4` **cannot build patched Next (≥16.3.x) or `@auth/core` (≥0.41.3)**, so the app is pinned to `next@16.2.6` + `next-auth@5.0.0-beta.31`. The resulting 21 framework/Auth.js advisories (17 Next + 4 Auth.js) are allowlisted (`.github/audit-allowlist.json` + `.github/audit-gate.mjs`) — incl. GHSA-vcvr-r3jv-pc5j, a `next/og` `ImageResponse` RCE that is unreachable here (no `next/og` import, no OG routes; re-check if either is ever added). **Do not bump `next`/`next-auth` without migrating off next-on-pages first** — the Pages build will fail.
+- **Hosting / framework pinning**: Deployed on Cloudflare Pages via the **deprecated `@cloudflare/next-on-pages`** (build command `npx @cloudflare/next-on-pages@1` lives in the Pages project, not `package.json`; bindings + `compatibility_date` also come from the Pages project settings, not `wrangler.toml`). Its peer-caps (`next <=15.5.2`) and bundled `@vercel/next@4.12.4` **cannot build patched Next (≥16.3.x / ≥16.4.5) or `@auth/core` (≥0.41.3)**, so the app is pinned to `next@16.2.6` + `next-auth@5.0.0-beta.31`. Currently **21 framework/Auth.js advisories (17 Next + 4 Auth.js)** are allowlisted (`.github/audit-allowlist.json` + `.github/audit-gate.mjs`) — incl. GHSA-vcvr-r3jv-pc5j, a `next/og` `ImageResponse` RCE that is unreachable here (no `next/og` import, no OG routes; re-check if either is ever added) — and **8 newly-published `next@16.2.6` advisories (29 total; patched in `next >=16.4.5`, incl. Edge-relevant `GHSA-f3mh-rxg3-f5g2`)** are currently failing the CI gate until migration or explicit triage. **Do not bump `next`/`next-auth` without migrating off next-on-pages first** — the Pages build will fail.
 
 ## Security Requirements
 
@@ -25,7 +25,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - Shipping: Address validation via Shippo API before rate fetching — rejects invalid addresses, auto-corrects when USPS provides fixes
 - Bulk status cap: 500 orders max per operation
 - CSV limits: 5MB / 10k records max
-- CI: blocking production-deps critical audit via `npm audit --omit=dev --json | node .github/audit-gate.mjs` — fails on any CRITICAL runtime advisory not listed in `.github/audit-allowlist.json` (currently the `next@16.2.6` framework + `@auth/core@0.41.2`/`next-auth@beta.31` Auth.js advisories — 21 total — pinned because `@cloudflare/next-on-pages` cannot build patched versions of either). A separate non-blocking full-tree `npm audit --audit-level=critical` surfaces dev-toolchain advisories (e.g. `tar` under `@cloudflare/next-on-pages`) without failing the build.
+- CI: blocking production-deps critical audit via `npm audit --omit=dev --json | node .github/audit-gate.mjs` — fails on any CRITICAL runtime advisory not listed in `.github/audit-allowlist.json` (currently 21 allowlisted `next@16.2.6` + `@auth/core@0.41.2`/`next-auth@beta.31` advisories, plus 8 newly-published `next@16.2.6` advisories — 29 total — causing the gate to currently fail until migration off `@cloudflare/next-on-pages` or explicit triage). A separate non-blocking full-tree `npm audit --audit-level=critical` surfaces dev-toolchain advisories (e.g. `tar` under `@cloudflare/next-on-pages`) without failing the build.
 ## UI Conventions
 
 - Tailwind CSS with `font-black`, uppercase tracking
@@ -37,20 +37,20 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 ## Current Feature Set
 
 ### Completed
-1. **Audit Logging & Command Center**: `audit_logs` table with `action_type`, `details`, `order_number`. `/admin/audit` transformed into a Command Center with quick-intelligence buttons (Deletions, Labels, System Clears) and a **Production Velocity** widget (last 7 days).
-2. **Stage Subscriptions & Notifications**: `notification_subscriptions` & `notifications` tables. Bell icon in dashboard header. 5s polling via `/api/notifications/poll`. Toast popups show who moved which order to which stage. Self-filtering (no notifications for own moves).
+1. **Audit Logging & Command Center**: `audit_logs` table with `action_type`, `details`, `order_number`. `/admin/audit` transformed into a Command Center with quick-intelligence buttons (Deletions, Labels, System Clears, Priority Changes) and a **Production Velocity** widget (last 7 days).
+2. **Stage Subscriptions & Notifications**: `notification_subscriptions` & `notifications` tables. Bell icon in dashboard header. 10s polling via `/api/notifications/poll`. Toast popups show who moved which order to which stage. Self-filtering (no notifications for own moves).
 3. **Order Sheets v3**: Per-batch selection grid with item counts. Select All / Clear All. Prints one item per page as packing slip with QC sign-off checkboxes (Art OK / Printed / Applied).
 4. **Universal Search**: Sidebar search bar under logo. Searches `order_number`, `customer_name`, `product_name`, `variant`, `notes`, `print_name`, `status`. `⌘K` shortcut. 250ms debounce. Dropdown with status badges.
 5. **Security Hardening**: Error sanitization, R2 upload validation (20MB, magic-byte), env var for R2 public URL, constant-time API key comparison, input validation, bulk status cap, CSV limits, removed login console.log, PBKDF2 → 100k iterations (synchronized across production and scripts).
 6. **Multi-Image & UI Upgrades**: Manual orders accept up to 4 images (`image_url`–`image_url4`). Queue and print views display 2x2 quadrant grid. `ImageLightbox` for full-screen viewing. **Personalization / Prints Name** upgraded to multi-line textarea. **Edit Order** page upgraded to support all 4 images, notes, and personalization.
 7. **Documentation**: `README.md` and `STATUS.md` updated with all features, security improvements, and schema changes.
-8. **Copy Label URL to Clipboard**: Clipboard button next to "Print Label" on shipping page and order details. One-click copy with visual confirmation ("Copied!" for 1.5s).
+8. **Copy Label URL to Clipboard**: Clipboard button next to "Print Label" on order details. One-click copy with visual confirmation ("Copied!" for 1.5s).
 9. **Wix Webhook Integration**: `/api/webhooks/wix` endpoint with HMAC-SHA256 signature verification. Real-time order ingestion from Wix. Automatic dedup. Env var: `WIX_WEBHOOK_SECRET`.
 10. **Wix Sync Pagination**: Cursor-based pagination (50 orders/page, max 5 pages). Replaces hardcoded 20-order limit. Returns `pages` count in response.
 11. **Shipping Audit Log Entries**: `SHIPMENT_CREATED` action type logged on label purchase. Captures tracking number, destination, user email. Green badge in audit UI.
 12. **Stats Intelligence**: `/api/admin/stats` provides daily order aggregates for the last 7 days for production velocity monitoring.
 13. **Observability Pass**: Integrated Axiom logging across all critical API routes (Upload, Shipping, Orders, Sync) for "after the fact" debugging of silent failures.
-15. **Vinyl Pricing Engine**: Square-inch based calculator with mode-based presets (Simple, Layered, Printed), setup fees, and shop minimums. Includes a **Professional Quoting** system with free-form notes and Print-to-PDF branding.
+14. **Vinyl Pricing Engine**: Square-inch based calculator with mode-based presets (Simple, Layered, Printed), setup fees, and shop minimums. Includes a **Professional Quoting** system with free-form notes and Print-to-PDF branding.
 16. **Expanded Image Support**: Added support for `.avif`, `.svg`, `.bmp`, and `.tiff` uploads for manual orders. Backend includes magic-byte validation for BMP/TIFF and a validation bypass for complex AVIF/SVG containers.
 17. **HEIC Support**: Apple device image compatibility for uploads.
 18. **Trace ID System**: Unique PF-XXXX codes for 500 errors to streamline debugging.
@@ -70,8 +70,12 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 32. **Priority Tagging (Item + Batch)**: A PRIORITY flag can be set on a single line item or on a whole batch (an `order_number`). Item-level priority lives in new `orders` columns (`is_priority`, `priority_by`, `priority_at`, `priority_note`); batch-level priority lives in the new `batch_priorities` table (keyed by `order_number`) so the two scopes are independent and a batch carries one canonical "who/why". A batch counts as priority if its batch flag is set OR any of its items is priority. **Visual marker** = amber flag badge (hover shows who marked it and when; clicking opens the note area). **Ordering** = priority batches float to the top of each stage and priority items float to the top within a batch/customer group (stable sort, created_at preserved for ties). **Note area** = dedicated `priority_note` (never clobbers production notes), editable in `ItemDetailModal`, `/orders/details`, `/orders/[id]/edit`, and `/orders/new`; the dashboard has per-item and per-batch toggles. New `POST /api/orders/priority` (`scope: 'item' | 'batch'`) — any authenticated user, live-account checked via `getCurrentUser()`; writes `PRIORITY_CHANGE` to `audit_logs`. `GET /api/orders` and `/api/orders/details` LEFT JOIN `batch_priorities` to return `batch_is_priority*` fields. Whole-batch delete also purges the `batch_priorities` row; single-item delete does not. Requires migration `0004_priority.sql`. See `STATUS.md` #35.
 
+33. **Accidental Delete Protection & Repo Hygiene**: Replaced stage-filtered `Delete Batch` trap with `DeleteConfirmModal` (`ADMIN`-only whole-batch delete showing all-stage breakdown + type-batch-name confirmation; always-visible `Remove Item` for `ADMIN`/`MANAGER`); hardened `DELETE /api/orders/delete` (single `getCurrentUser()`, `400`/`403`/`404`/`409` checks, `shipment_locks` guard, preserved `shipments` + `audit_logs`, no `PRAGMA` calls, cleanup of `notifications` and orphaned `batch_priorities`); removed tracked secrets/logs/unused `public/*.svg` assets and updated `.gitignore`/`eslint.config.mjs`. See `STATUS.md` #36.
+
+34. **Security Hardening, Backend Correctness & Migration `0005`**: Hardened `rate_limits` (UUID PK against same-second bursts), added `lock_token` ownership to `shipment_locks`, added indexes (`orders(source_order_number)`, `shipments(order_number, customer_name, created_at DESC)`, `LOWER(users.email)`), constant-time PBKDF2 compare, `getCurrentUser()` across all authenticated API routes, sanitized SVG uploads (`attachment`), `POST /api/user/password` validation + rate limiting, normalized notifications `since` UTC comparison, fixed unreachable `/api/admin/audit/users`, fixed `wix:image://` `parts[3]` parsing, added HTTP security headers in `next.config.ts`, fail-closed `.github/audit-gate.mjs`, and updated safe packages (`postcss`, `tailwindcss`, `wrangler`). See `STATUS.md` #37.
+
 ### Pending / Future
-- **Migrate off `@cloudflare/next-on-pages`** (deprecated; peer-caps Next at 15.5.2, so the app is pinned to an unpatchable `next@16.2.6` + `next-auth@5.0.0-beta.31`, with 21 allowlisted framework/Auth.js advisories). Moving to OpenNext or vinext on **Workers** unblocks patched Next ≥16.3.8 and `@auth/core` ≥0.41.3 and lets the audit allowlist be emptied.
+- **Migrate off `@cloudflare/next-on-pages`** (deprecated; peer-caps Next at 15.5.2, so the app is pinned to an unpatchable `next@16.2.6` + `next-auth@5.0.0-beta.31`, with 21 allowlisted + 8 newly-published framework/Auth.js advisories — 29 total). Moving to OpenNext or vinext on **Workers** unblocks patched Next ≥16.4.5 and `@auth/core` ≥0.41.3 and lets the audit allowlist be emptied.
 - Email notifications for critical stage transitions
 - Barcode/QR support on packing slips for scan-based status updates
 - Cloudflare WAF rate-limiting rules (dashboard-level) as an alternative to the D1-backed limiter — note: the Workers `[[ratelimits]]` binding is NOT supported on Cloudflare Pages
@@ -86,6 +90,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `schema.sql` — D1 schema definitions
 
 ### API Routes
+- `src/app/api/auth/[...nextauth]/route.ts` — Auth.js v5 route handlers
 - `src/app/api/orders/[[...slug]]/route.ts` — status, bulk, sync, manual, update, delete, update-item, update-notes, **priority (item/batch)**, **import (Quick), import/preview, import/select** (with Axiom logging)
 - `src/app/api/admin/[[...slug]]/route.ts` — users, audit, stats, clear, password reset, backfill-images
 - `src/app/api/notifications/[[...slug]]/route.ts` — subscribe, poll, mark-read
@@ -97,12 +102,25 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/app/api/webhooks/wix/route.ts` — Wix webhook with HMAC verification
 
 ### UI Pages
-- `src/app/dashboard/page.tsx` — main queue, notifications, search integration, lightbox
+- `src/app/page.tsx` — root redirect to `/dashboard` or `/login`
+- `src/app/login/page.tsx` — credentials sign-in form
+- `src/app/dashboard/page.tsx` — main queue, notifications, search integration, lightbox, `ItemDetailModal`, priority toggles, configurable auto-refresh, Wix sync
 - `src/app/import/page.tsx` — CSV import with **Quick Import** (blind) and **Review & Select** (preview grid + checkboxes, duplicate flagging)
+- `src/app/orders/details/page.tsx` — batch detail view by customer, inline Shippo shipping label purchase, per-item/batch priority controls, notes
 - `src/app/orders/print/page.tsx` — order sheets, 2x2 quadrants, packing slip layout
 - `src/app/orders/new/page.tsx` — manual order form with 4-image upload (**supports PDF**)
 - `src/app/orders/[id]/edit/page.tsx` — full order modification (**supports PDF**)
-- `src/app/admin/audit/page.tsx` — filterable audit log table
+- `src/app/vinyl-calculator/page.tsx` — RGC vinyl pricing engine & print-to-PDF customer quote generator
+- `src/app/settings/page.tsx` — self-service password change
+- `src/app/admin/audit/page.tsx` — Command Center with filterable audit log table, quick-intelligence filters, and Production Velocity widget
+- `src/app/admin/users/page.tsx` — user management (create, edit email, reset password, delete)
+
+### Core App, Auth & Context
+- `src/auth.ts` — Auth.js v5 credentials provider + D1 PBKDF2 verification + JWT/session callbacks
+- `src/middleware.ts` — edge route protection + login D1 rate limiting
+- `src/context/ThemeContext.tsx` — client theme provider (`light`, `dark`, `polarized-light`, `polarized-dark`)
+- `src/components/Providers.tsx` — `SessionProvider` + `ThemeProvider` wrapper
+- `src/types/d1.d.ts` — Cloudflare D1/R2 TypeScript ambient bindings
 
 ### Components
 - `src/components/Sidebar.tsx` — navigation + search bar
@@ -112,6 +130,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/components/AutoGrowTextarea.tsx` — wrapping, auto-resizing textarea for order forms
 - `src/components/PriorityBadge.tsx` — amber flag marker with who/when/why hover tooltip
 - `src/components/PriorityControl.tsx` — priority toggle + priority-note editor (item/batch), calls `/api/orders/priority`
+- `src/components/DeleteConfirmModal.tsx` — accessible single-item / type-to-confirm whole-batch delete modal
 
 ### Utilities
 - `src/utils/hashUtils.ts` — PBKDF2 100k iterations
@@ -125,16 +144,17 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ### Database & Migrations
 - `schema.sql` — canonical idempotent schema + all indexes
-- `migrations/` — one-off migrations applied via `wrangler d1 migrations apply` (e.g. `0001_orders_fts.sql`, `0002_orders_source_order_number.sql`, `0003_shipment_locks.sql`, `0004_priority.sql`)
+- `migrations/` — one-off migrations applied via `wrangler d1 migrations apply` (e.g. `0001_orders_fts.sql`, `0002_orders_source_order_number.sql`, `0003_shipment_locks.sql`, `0004_priority.sql`, `0005_security_and_indexes.sql`)
 - **D1 foreign keys**: D1 enforces FK constraints by default and `PRAGMA foreign_keys` is a no-op inside a `db.batch`/transaction — to delete parent rows referenced by `audit_logs.order_id`, either delete/null the child rows first or null the link inside an ordered `db.batch` (do NOT rely on a PRAGMA toggle).
-- **Indexes**: all hot query paths are indexed (`orders(status/order_number/created_at)`, `audit_logs(action_type/user_email/timestamp/order_id)`, `shipments(order_number)`, `notifications(user_email,read,timestamp)`, `rate_limits(timestamp)`). Verify changes with `EXPLAIN QUERY PLAN` before/after.
+- **Indexes**: all hot query paths are indexed (`orders(status/order_number/created_at/is_priority)`, `audit_logs(action_type/user_email/timestamp/order_id)`, `shipments(order_number)`, `notifications(user_email,read,timestamp)`, `rate_limits(timestamp)`). Verify changes with `EXPLAIN QUERY PLAN` before/after.
 - **FTS5**: `orders_fts` virtual table + triggers (INSERT/UPDATE/DELETE) keep full-text search in sync. `/api/search` uses `MATCH`. If you change `orders` columns, update `migrations/0001_orders_fts.sql` and re-run it (idempotent). The `source_order_number` dedup column does not need to be in FTS.
 - **CSV Import Dedup**: the dedup key is `order_number|source_order_number + customer_name + product_name + variant + quantity` compared case-insensitively. The original Wix order number is stored in `source_order_number` so future exports of the same orders are flagged as already imported even after the batch name replaces `order_number`.
 
-### Config & CI
+### Config, Scripts & CI
+- `next.config.ts`, `wrangler.toml`, `scripts/seed-admin.mjs` — Next image allowlist, Cloudflare bindings/migrations config, PBKDF2 admin seed script
 - `.github/workflows/security-scan.yml` — Gitleaks + Semgrep/Trivy (informational, SARIF uploads skip-if-absent) + the blocking audit below
 - `.github/audit-gate.mjs` — dependency-free production-critical audit gate; reads `npm audit --omit=dev --json`, fails on any critical not allowlisted
-- `.github/audit-allowlist.json` — the 21 pinned `next@16.2.6` + `@auth/core@0.41.2` advisories (removal condition = migrate off next-on-pages)
+- `.github/audit-allowlist.json` — the 21 pinned `next@16.2.6` + `@auth/core@0.41.2` advisories (removal condition = migrate off next-on-pages; 8 newly-published `next@16.2.6` advisories also currently open)
 - `README.md`, `STATUS.md`, `AGENTS.md` — project documentation
 
 ## Workflow Rules

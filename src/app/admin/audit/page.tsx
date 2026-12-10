@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { logClient } from '@/utils/clientLogger';
 
 interface AuditLog {
@@ -35,7 +35,7 @@ export default function AuditAdmin() {
   const [filterActionType, setFilterActionType] = useState('');
   const [filterUser, setFilterUser] = useState('');
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -52,7 +52,7 @@ export default function AuditAdmin() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [filterActionType, filterUser]);
 
   const fetchUsers = async () => {
     try {
@@ -78,14 +78,13 @@ export default function AuditAdmin() {
   };
 
   useEffect(() => {
-    fetchLogs();
     fetchUsers();
     fetchStats();
   }, []);
 
   useEffect(() => {
     fetchLogs();
-  }, [filterActionType, filterUser]);
+  }, [fetchLogs]);
 
   const clearFilters = () => {
     setFilterActionType('');
@@ -245,7 +244,14 @@ export default function AuditAdmin() {
                       } else if (log.action_type === 'NOTES_UPDATE') {
                         detailsText = details.to ? (details.to.length > 60 ? details.to.substring(0, 60) + '...' : details.to) : 'Notes cleared';
                       } else if (log.action_type === 'ORDER_DELETE') {
-                        detailsText = `Order #${details.order_number || 'Unknown'}`;
+                        if (details.scope === 'batch') {
+                          detailsText = `Batch #${details.order_number || 'Unknown'} (${details.count ?? '?'} items)`;
+                        } else if (details.scope === 'item') {
+                          detailsText = details.product_name || `Order #${details.order_number || 'Unknown'}`;
+                          detailsExtra = details.customer_name || null;
+                        } else {
+                          detailsText = `Order #${details.order_number || 'Unknown'}`;
+                        }
                       } else if (log.action_type === 'SYSTEM_CLEAR') {
                         detailsText = `${details.orders_cleared} orders cleared`;
                       } else if (log.action_type === 'SHIPMENT_CREATED') {

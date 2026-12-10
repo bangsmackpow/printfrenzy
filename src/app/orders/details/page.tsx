@@ -7,6 +7,7 @@ import { logClient } from '@/utils/clientLogger';
 import Image from 'next/image';
 import { useSession } from 'next-auth/react';
 import { PriorityControl } from '@/components/PriorityControl';
+import { DeleteConfirmModal, DeleteTarget } from '@/components/DeleteConfirmModal';
 
 interface Order {
   id: string;
@@ -71,7 +72,7 @@ function ShippingBlock({ orderNumber, customerName }: { orderNumber: string, cus
     };
 
     useEffect(() => {
-        fetch(`/api/shipping/status?order_number=${orderNumber}&customer_name=${encodeURIComponent(customerName)}`)
+        fetch(`/api/shipping/status?order_number=${encodeURIComponent(orderNumber)}&customer_name=${encodeURIComponent(customerName)}`)
             .then(res => res.json())
             .then(data => {
                 if (data.shipment) setShipment(data.shipment);
@@ -280,6 +281,7 @@ function DetailContent() {
   const router = useRouter();
   const orderNumber = searchParams.get('order_number');
   const [batchNote, setBatchNote] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
   const updateStatus = async (orderId: string, currentStatus: OrderStatus, targetStatus?: OrderStatus) => {
     const newStatus = targetStatus || (currentStatus === 'RECEIVED' ? 'ORDERING' : 
@@ -350,18 +352,21 @@ function DetailContent() {
     setItems(prev => prev.map(it => ({ ...it, batch_is_priority: update.is_priority ? 1 : 0, batch_priority_note: update.priority_note })));
   };
 
-  const deleteItem = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this part?")) return;
+  const executeDelete = async (): Promise<string | null> => {
+    if (!deleteTarget || deleteTarget.mode !== 'item') return null;
+    const targetId = deleteTarget.item.id;
     try {
-      const res = await fetch(`/api/orders/delete?id=${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/orders/delete?id=${encodeURIComponent(targetId)}`, { method: 'DELETE' });
       if (res.ok) {
-        setItems(prev => prev.filter(item => item.id !== id));
-      } else {
-        const data = await res.json();
-        alert(`Delete failed: ${data.error}`);
+        setItems(prev => prev.filter(item => item.id !== targetId));
+        setDeleteTarget(null);
+        return null;
       }
+      const data = await res.json().catch(() => ({}));
+      return data.error || 'Delete failed';
     } catch (err) {
-      logClient.error('details_delete_failed', { id, error: err instanceof Error ? err.message : String(err) });
+      logClient.error('details_delete_failed', { id: targetId, error: err instanceof Error ? err.message : String(err) });
+      return 'Network error while deleting. Please try again.';
     }
   };
 
@@ -436,7 +441,7 @@ function DetailContent() {
               
               <div className="flex justify-end mb-4">
                   <button 
-                  onClick={() => router.push(`/orders/print?order_number=${orderNumber}&customer=${customer}`)}
+                  onClick={() => router.push(`/orders/print?order_number=${encodeURIComponent(orderNumber || '')}&customer=${encodeURIComponent(customer)}`)}
                   className="px-6 py-3 bg-slate-900 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-blue-600 transition-all flex items-center gap-3 shadow-lg shadow-blue-100"
                   >
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 00-2 2h2m2 4h10a2 2 0 002-2v-3a2 2 0 00-2-2H5a2 2 0 00-2 2v3a2 2 0 002 2zm0 0v-9a2 2 0 012-2h6a2 2 0 012 2v9m-8-3h4" /></svg>
@@ -544,8 +549,10 @@ function DetailContent() {
                       </button>
                       {isAdmin && (
                         <button
-                          onClick={() => deleteItem(row.id)}
-                          className="p-4 bg-white border border-slate-200 text-slate-300 rounded-2xl hover:text-red-500 hover:border-red-100 transition-all"
+                          onClick={() => setDeleteTarget({ mode: 'item', item: row })}
+                          aria-label={`Remove ${row.product_name}`}
+                          title="Remove only this item"
+                          className="p-4 bg-white border border-slate-200 text-red-400 rounded-2xl hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-all"
                         >
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h14" /></svg>
                         </button>
@@ -558,6 +565,13 @@ function DetailContent() {
           ))}
         </div>
       </div>
+      {deleteTarget && (
+        <DeleteConfirmModal
+          target={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={executeDelete}
+        />
+      )}
     </div>
   );
 }

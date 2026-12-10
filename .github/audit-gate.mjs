@@ -26,8 +26,13 @@ try {
   process.exit(2);
 }
 
+if (report?.error || !report?.vulnerabilities || typeof report.vulnerabilities !== "object") {
+  console.error("`npm audit --json` returned an error or invalid report:", report?.error?.summary || "missing vulnerabilities object");
+  process.exit(2);
+}
+
 const offenders = new Set();
-const vulns = report.vulnerabilities || {};
+const vulns = report.vulnerabilities;
 
 const collect = (via) => {
   for (const v of via || []) {

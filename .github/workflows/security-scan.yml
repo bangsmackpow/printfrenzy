@@ -69,11 +69,12 @@ jobs:
           cache: 'npm'
       # Blocking: fail on any CRITICAL *production* advisory not explicitly allowlisted in
       # .github/audit-allowlist.json (currently the Next framework advisories we are pinned
-      # to because the deprecated next-on-pages builder cannot build a patched Next >=16.3.3).
+      # to because the deprecated next-on-pages builder cannot build a patched Next >=16.4.5).
       # A NEW runtime critical still blocks the build. Dev-toolchain advisories (e.g. `tar`)
       # are non-blocking informational below.
       - name: NPM Audit (production criticals - blocking, allowlist applied)
-        run: npm audit --omit=dev --json | node .github/audit-gate.mjs
+        shell: bash
+        run: set -o pipefail && npm audit --omit=dev --json | node .github/audit-gate.mjs
       - name: NPM Audit (full tree incl. dev toolchain - informational)
         run: npm audit --audit-level=critical
         continue-on-error: true

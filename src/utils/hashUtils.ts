@@ -40,41 +40,75 @@ export async function hashPassword(password: string): Promise<string> {
   return `${ITERATIONS}.${saltHex}.${hashHex}`;
 }
 
+function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') {
+    return false;
+  }
+
   // Fallback for old Bcrypt hashes if they don't contain our PBKDF2 separator '.'
   if (!storedHash.includes('.')) {
     console.warn("Detected legacy Bcrypt hash. Please reset password to upgrade to native hashing.");
     return false; // We are disabling bcrypt to save space. User must reset.
   }
 
-  const [iterationsStr, saltHex, hashHex] = storedHash.split('.');
-  const iterations = parseInt(iterationsStr, 10);
-  
-  const salt = new Uint8Array(saltHex.match(/.{1,2}/g)!.map(byte => parseInt(byte, 16)));
-  const encoder = new TextEncoder();
-  const passwordData = encoder.encode(password);
+  const parts = storedHash.split('.');
+  if (parts.length !== 3) return false;
 
-  const baseKey = await crypto.subtle.importKey(
-    "raw",
-    passwordData,
-    "PBKDF2",
-    false,
-    ["deriveBits"]
-  );
+  const [iterationsStr, saltHex, hashHex] = parts;
+  const iterations = Number.parseInt(iterationsStr, 10);
+  if (!Number.isInteger(iterations) || iterations < 10000 || iterations > 1000000 || String(iterations) !== iterationsStr) {
+    return false;
+  }
 
-  const derivedBits = await crypto.subtle.deriveBits(
-    {
-      name: "PBKDF2",
-      salt: salt,
-      iterations: iterations,
-      hash: "SHA-256",
-    },
-    baseKey,
-    KEY_LEN * 8
-  );
+  const salt = hexToBytes(saltHex);
+  const expectedHash = hexToBytes(hashHex);
+  if (!salt || !expectedHash) return false;
 
-  const hashArray = new Uint8Array(derivedBits);
-  const newHashHex = Array.from(hashArray).map(b => b.toString(16).padStart(2, '0')).join('');
-  
-  return newHashHex === hashHex;
+  try {
+    const encoder = new TextEncoder();
+    const passwordData = encoder.encode(password);
+
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      passwordData,
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+
+    const derivedBits = await crypto.subtle.deriveBits(
+      {
+        name: "PBKDF2",
+        salt: salt as BufferSource,
+        iterations,
+        hash: "SHA-256",
+      },
+      baseKey,
+      expectedHash.length * 8
+    );
+
+    return constantTimeEqual(new Uint8Array(derivedBits), expectedHash);
+  } catch {
+    return false;
+  }
 }

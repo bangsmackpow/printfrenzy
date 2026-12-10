@@ -1,17 +1,21 @@
+import { R2_PUBLIC_URL } from "@/utils/config";
+
 export function getPrinterQualityImage(url: string, highRes = false): string {
-  if (!url) return "https://pub-0a9a68a0e7bd45fd90bf38ff3ec0e00b.r2.dev/placeholder.svg";
+  if (!url) return `${R2_PUBLIC_URL}/placeholder.svg`;
 
   let finalUrl = url;
 
-  // 1. Transform wix:image://v1/{hash}/{name}#originWidth=...
+  // 1. Transform wix:image://v1/{mediaId}/{name}#originWidth=...
   if (url.startsWith('wix:image://')) {
-    const parts = url.split('/');
-    if (parts.length >= 5) {
-      const hash = parts[4];
-      const filenameWithMeta = parts[parts.length - 1];
-      const filename = filenameWithMeta.split('#')[0];
+    const withoutScheme = url.slice('wix:image://'.length).split('#')[0];
+    const parts = withoutScheme.split('/').filter(Boolean);
+    // Expected: ["v1", "{mediaId}", "{filename}"]
+    if (parts.length >= 3) {
+      const mediaId = parts[1];
+      const filename = parts[parts.length - 1];
       const ext = filename.split('.').pop() || 'jpg';
-      finalUrl = `https://static.wixstatic.com/media/${hash}~mv2.${ext}/v1/fill/w_1200,h_1200,al_c,q_100/${filename}`;
+      const mediaSegment = mediaId.includes('~mv2') ? mediaId : `${mediaId}~mv2.${ext}`;
+      finalUrl = `https://static.wixstatic.com/media/${mediaSegment}/v1/fill/w_1200,h_1200,al_c,q_100/${filename}`;
     }
   }
 

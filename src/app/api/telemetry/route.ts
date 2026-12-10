@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from "@/auth";
+import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
+import { isRateLimited } from "@/utils/rateLimiter";
 
 export const runtime = 'edge';
 
@@ -9,11 +10,20 @@ const MAX_MESSAGE_LENGTH = 500;
 const MAX_DATA_KEYS = 20;
 const MAX_VALUE_LENGTH = 500;
 const ALLOWED_LEVELS = ['info', 'warn', 'error'] as const;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'client', 'userEmail', 'level', 'message']);
 
 export async function POST(req: NextRequest) {
-  const session = await auth();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const userEmail = session.user?.email || "unknown";
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const userEmail = user.email;
+
+  const db = (process.env as unknown as { DB: D1Database }).DB;
+  if (db) {
+    const limited = await isRateLimited(db, req, "telemetry", 30, 60);
+    if (limited) {
+      return NextResponse.json({ error: "Too many telemetry requests" }, { status: 429 });
+    }
+  }
 
   let body: { events?: unknown };
   try {
@@ -36,14 +46,28 @@ export async function POST(req: NextRequest) {
       ? record.message.slice(0, MAX_MESSAGE_LENGTH)
       : 'Client telemetry event';
 
-    const sanitized: Record<string, unknown> = { client: true, userEmail };
-    if (record.data && typeof record.data === 'object') {
+    const sanitized: Record<string, unknown> = {};
+    if (record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
       const source = record.data as Record<string, unknown>;
       for (const key of Object.keys(source).slice(0, MAX_DATA_KEYS)) {
+        if (FORBIDDEN_KEYS.has(key)) continue;
         const value = source[key];
-        sanitized[key] = typeof value === 'string' ? value.slice(0, MAX_VALUE_LENGTH) : value;
+        if (value === null || typeof value === 'number' || typeof value === 'boolean') {
+          sanitized[key] = value;
+        } else if (typeof value === 'string') {
+          sanitized[key] = value.slice(0, MAX_VALUE_LENGTH);
+        } else if (value !== undefined) {
+          try {
+            sanitized[key] = JSON.stringify(value).slice(0, MAX_VALUE_LENGTH);
+          } catch {
+            sanitized[key] = '[unserializable]';
+          }
+        }
       }
     }
+    // Always enforce trusted identity fields last so client data cannot spoof them
+    sanitized.client = true;
+    sanitized.userEmail = userEmail;
 
     if (level === 'error') await log.error(message, sanitized);
     else if (level === 'warn') await log.warn(message, sanitized);

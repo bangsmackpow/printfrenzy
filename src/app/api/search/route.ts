@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { auth } from "@/auth";
+import { getCurrentUser } from "@/utils/session";
 import { log } from "@/utils/logger";
 import { generateTraceId } from "@/utils/trace";
 
 export const runtime = 'edge';
+
+const MAX_QUERY_LENGTH = 100;
+const MAX_TOKENS = 8;
 
 // Escape a raw user term for use inside a quoted FTS5 phrase and return a
 // prefix-match token. Double quotes are escaped by doubling; other FTS5
@@ -14,16 +17,22 @@ function ftsToken(term: string): string {
 }
 
 export async function GET(req: NextRequest) {
-  const session = await auth();
-  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { searchParams } = new URL(req.url);
   const q = searchParams.get('q');
   if (!q || q.trim().length < 2) return NextResponse.json([]);
 
   const db = (process.env as unknown as { DB: D1Database }).DB;
-  const raw = q.trim();
-  const tokens = raw.split(/\s+/).filter(Boolean).map(ftsToken);
+  const raw = q.trim().slice(0, MAX_QUERY_LENGTH);
+  const tokens = raw
+    .split(/\s+/)
+    .filter((t) => /[a-z0-9]/i.test(t))
+    .slice(0, MAX_TOKENS)
+    .map(ftsToken);
+
+  if (tokens.length === 0) return NextResponse.json([]);
   const matchQuery = tokens.join(' AND ');
 
   try {
@@ -38,7 +47,7 @@ export async function GET(req: NextRequest) {
 
     await log.info("search_executed", {
       traceId: generateTraceId(),
-      userEmail: session.user?.email,
+      userEmail: user.email,
       query: raw,
       matchQuery,
       resultCount: results.results?.length || 0,
@@ -48,7 +57,7 @@ export async function GET(req: NextRequest) {
   } catch (e: unknown) {
     await log.error("search_failed", {
       traceId: generateTraceId(),
-      userEmail: session.user?.email,
+      userEmail: user.email,
       query: raw,
       error: e instanceof Error ? e.message : 'Unknown',
     });

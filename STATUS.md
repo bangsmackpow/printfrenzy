@@ -1,5 +1,27 @@
 # Project Status - PrintFrenzy
 
+### 37. 🛡️ Batch 2 — Security Hardening, Backend Correctness & Migration `0005` (Live Locally)
+- **Migration `0005_security_and_indexes.sql`** (also folded into `schema.sql`): Recreated `rate_limits` with a UUID primary key (`id TEXT PRIMARY KEY` + `idx_rate_limits_lookup`) to fix concurrent same-second burst bypasses, added `lock_token` ownership to `shipment_locks`, and added missing indexes (`idx_orders_source_order_number`, `idx_shipments_order_customer_created`, `idx_users_email_lower`). **Must be applied to remote D1 (`wrangler d1 migrations apply printfrenzy_db --remote`) before production deploy.**
+- **Auth, Crypto & Rate Limiter**: Constant-time PBKDF2 byte comparison + strict hex/iteration validation in `src/utils/hashUtils.ts`; removed password `.trim()` mismatch and prioritized `cf-connecting-ip` in `src/auth.ts`; added `/vinyl-calculator` to `src/middleware.ts` matcher; updated `getCurrentUser()` (`src/utils/session.ts`) to `LOWER(email) = LOWER(?)` and switched all remaining API routes (`orders` GET, `shipping` GET, `search`, `upload`, `notifications`, `telemetry`, `user`) to `getCurrentUser()`; immediate Axiom flush on `error`/`warn` in `src/utils/logger.ts`; fixed `wix:image://` `parts[3]` parser and centralized `R2_PUBLIC_URL` in `src/utils/wixUtils.ts`.
+- **Upload, User, Telemetry, Search, Notifications & Webhook Hardening**: Derived R2 extensions strictly from server-side `MIME_TO_EXT`, added ISOBMFF `ftyp` checks (HEIC/HEIF/AVIF), `<svg` check + SVG script/handler sanitization + `contentDisposition: 'attachment'` on SVG uploads; validated/rate-limited `POST /api/user/password`; stopped `/api/telemetry` key spoofing and added rate limiting; capped FTS5 tokens/length in `/api/search`; normalized ISO `since` timestamps in `/api/notifications/poll` (fixes UTC `' '` vs `'T'` same-day notification blackout) and fixed empty-array `ids` marking all read; hardened `/api/webhooks/wix` (IP, rate limit, 1MB cap, customer name fallback, batch dedup).
+- **Admin, Orders & Shipping Correctness**: Reordered `/api/admin/audit/users` above `/api/admin/audit` (was unreachable), clamped `audit` `limit` (1–500), normalized user emails lowercase + duplicate checks, added `USER_CREATE`/`USER_UPDATE`/`USER_DELETE` audit logging + self/last-admin delete guards, cleared `batch_priorities`/`shipment_locks`/`notifications` in `admin/clear`; replaced `constantTimeCompare` in `orders` with SHA-256 digest compare, stripped UTF-8 BOM in `parseCSV`, unified Quick Import with `extractRow()` + chunked `db.batch()`, fixed N+1 queries in Wix Sync and `UNDEFINED UNDEFINED` names, validated all 4 image URLs and preserved `priority_by`/`priority_at` on edit; added UUID `lock_token` ownership and 4-field USPS correction checks in `shipping`.
+- **Headers, CI Gate & Safe Dependency Updates**: Added HTTP security headers in `next.config.ts`, made `.github/audit-gate.mjs` fail-closed on invalid audit JSON, added `set -o pipefail` to `.github/workflows/security-scan.yml`, exact-pinned `next@16.2.6` and `next-auth@5.0.0-beta.31` in `package.json`, and updated `postcss@8.5.34`, `tailwindcss@4.3.5`, `@tailwindcss/postcss@4.3.5`, and `wrangler@4.172.1`.
+
+---
+
+### 36. 🔎 Top-Down Review & Batch 1 Fixes — Accidental Deletes & Repo Hygiene (Live Locally)
+- **Accidental Delete Trap Fixed (UI + API)**:
+  - `src/app/dashboard/page.tsx`: Computed true per-batch totals and stage breakdowns across **all** stages (`batchStatsByOrderNum`), removed `rows: items` variable shadowing, now displays `#X Shown · Y Total` when filtered, made per-item `Remove Item` always visible (touch-safe, `ADMIN`/`MANAGER`), restricted `Delete Batch (total)` to **`ADMIN` only**, and added `encodeURIComponent()` on batch/item URLs while pruning `selectedIds` on delete.
+  - `src/components/DeleteConfirmModal.tsx`: Replaced native `confirm()`/`alert()` on `/dashboard` and `/orders/details` with an accessible modal — single-item modal displays product/customer/variant/qty/stage and confirms other batch items stay untouched; whole-batch modal displays total item count across all stages, stage breakdown badges, notes that paid Shippo records are preserved, and requires typing the exact batch name to enable deletion.
+  - `src/app/api/orders/[[...slug]]/route.ts` (`DELETE /api/orders/delete`): Single `getCurrentUser()` D1 check (`401`/`403`), enforces `ADMIN` only for whole-batch deletes, rejects missing or dual `id`+`order_number` params (`400`), returns `404` on non-existent targets, blocks batch delete (`409`) when an active `shipment_locks` claim exists, preserves paid `shipments` records, removes `PRAGMA foreign_keys = OFF/ON`, nulls `audit_logs.order_id` inside `db.batch()` (preserving history), cleans up `notifications` and orphaned `batch_priorities`, and inserts structured `ORDER_DELETE` audit rows using D1-verified `user.email` (rendered clearly in `/admin/audit`).
+  - Also removed the duplicate `useNotifications()` mount in `dashboard/page.tsx` and the double initial `fetchLogs()` call in `admin/audit/page.tsx`.
+- **Repo Hygiene Cleanup**: Removed tracked `admin_creds.txt`, `user_list.txt`, `build_error.txt`, `build_output.log`, `build_result.txt`, `vinyl_calc.jpeg`, and 5 unused `public/*.svg` boilerplate assets; updated `.gitignore` and `eslint.config.mjs` (`.vercel/**`, `.wrangler/**`).
+- **Remaining Open Work (Tracked for Subsequent Batches)**:
+  - Blocking CI audit gate currently fails on **8 newly-published `next@16.2.6` advisories** (29 total across `next` + `next-auth`; patched in `next >=16.4.5`), notably `GHSA-f3mh-rxg3-f5g2` (HttpOnly cookie exposure on Edge runtime routes), pending Workers migration off `@cloudflare/next-on-pages`.
+  - Batch 2+ items (security hardening, safe dependency updates, notifications UTC timestamp fix, CSV shirt-color swatch/badge, Dark/Light theme fix, mobile nav, performance & remaining ESLint cleanup).
+
+---
+
 ### 35. 🚩 Priority Tagging — Item & Batch (Live)
 - **Two Independent Scopes**: A PRIORITY flag can be set on a single line item (new `orders` columns `is_priority`, `priority_by`, `priority_at`, `priority_note`) or on an entire batch / `order_number` (new `batch_priorities` table) — so "whole batch is priority" is decoupled from item flags and each carries one canonical who/why. A batch counts as priority if its batch flag is set OR any of its items is priority. Any authenticated user may flag priority (live-account checked via `getCurrentUser()`).
 - **Visual Marker + Hover + Click-to-Note**: An amber flag badge (`src/components/PriorityBadge.tsx`) marks priority items and batches. Hovering shows who marked it and when (plus the note); clicking opens the note area — for an item, the `ItemDetailModal`; for a batch, the `/orders/details` batch note.
@@ -179,9 +201,6 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 
 ---
 
-## 🚀 Recent Major Updates (April 23, 2026 — Session 4)
-...
-
 ## 🚀 Recent Major Updates (April 20, 2026 — Session 3)
 
 ### 11. 🛡️ Security Synchronization (Live)
@@ -240,7 +259,7 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 ### 1. 🔔 Stage Subscription Notifications (Live)
 - **Subscribe to Stages**: Users can subscribe to any production stage (RECEIVED → COMPLETED) via the bell icon in the dashboard header.
 - **Popup Toast Notifications**: When anyone moves an order into a stage you're subscribed to, a toast popup appears: "alice moved #12345 from PRINTING → STAGING".
-- **5-Second Polling**: Client polls `/api/notifications/poll` every 5 seconds — no WebSocket infrastructure needed.
+- **5-Second Polling**: Client polls `/api/notifications/poll` every 5 seconds — no WebSocket infrastructure needed *(later tuned to 10s; see #28)*.
 - **Click-to-Navigate**: Click any notification toast to auto-filter the dashboard to that order's new stage.
 - **Self-Filter**: You don't get notified for your own moves — only other users' actions.
 - **Database-Backed**: `notification_subscriptions` and `notifications` tables store preferences and unread notifications.
@@ -291,7 +310,7 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 - **Audit Logging**: Every manual modification is recorded in the `audit_logs` table with the user's email and timestamp for accountability.
 - **Dashboard Hooks**: Quick-access floating pencil icons on every order card.
 
-### 📦 Standalone Shipping Tool (Live)
+### 📦 Standalone Shipping Tool *(Superseded — consolidated into Order Details; see YAGNI Cleanup)*
 - **Carrier Integration**: Full USPS rate shopping and label purchasing via Shippo API.
 - **Auto-Address Tracking**: Remembers previously used shipping addresses per customer to speed up label generation.
 - **Tracking History**: Dedicated `shipments` table stores tracking numbers and label URLs for audit trails and returns.
@@ -314,7 +333,7 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 
 ### 🎨 Multi-Theme System (Live)
 - **Four Distinct Modes**: `light`, `dark`, `polarized-light`, and `polarized-dark`.
-- **User Persistence**: Theme preferences are saved per-user in the database, syncing across devices.
+- **User Persistence**: Theme preferences are saved per-user in the database, syncing across devices *(superseded — `/api/user/theme` removed in YAGNI Cleanup; localStorage only)*.
 - **Polarization Support**: Forced square-edge high-contrast mode for professional production environments.
 - **Micro-Animations**: Smooth HSL transitions across all UI components.
 
@@ -330,18 +349,19 @@ D1, R2, Edge, and search brought in line with Cloudflare best practices:
 ---
 
 ## ✅ Database Integrity & Schema
-The live production database has been verified and matches the current codebase exactly.
-- **Tables**: `users`, `orders`, `audit_logs`, `shipments`, `notification_subscriptions`, `notifications`.
-- **New Columns**: `theme` (users), `order_number`/`action_type`/`details` (audit_logs).
+The live production database schema (`schema.sql` + `migrations/0001`–`0004`) includes:
+- **Tables**: `users`, `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, and `rate_limits`.
+- **Order Columns**: `image_url2`–`image_url4`, `print_name`, `source_order_number`, `is_priority`, `priority_by`, `priority_at`, `priority_note`, `ordered_at`.
 
 ## ⏳ Next Phase / Ideas
+- **Migrate off `@cloudflare/next-on-pages`** to OpenNext / vinext on Workers (prerequisite to unblock patched `next >=16.4.5` + `@auth/core >=0.41.3` and empty the audit allowlist).
 - **Automated Tracking Uploads**: Push tracking numbers back to Wix orders automatically after purchase.
 - **Barcode Support**: Generate barcodes on packing slips for scanning/status updates.
 - **Email Notifications**: Extend the notification system to send email alerts for critical stage transitions.
 - **Multi-Image Wix/CSV Import**: Add `image_url2-4` support to Wix sync and CSV import (currently only manual orders).
 - **Webhook Retry Handling**: Add retry logic for failed webhook deliveries from Wix.
 - **Scheduled Sync Fallback**: Add cron-based sync as backup if webhooks fail.
-- **Cloudflare Rate Limiting**: Native rate limiting on login, upload, and shipping purchase endpoints.
+- **Cloudflare WAF Rate-Limiting Rules**: Dashboard-level WAF rules complementing the D1 rate limiter (Workers `[[ratelimits]]` binding is unsupported on Pages).
 
 ## 🧹 YAGNI Cleanup (July 26, 2026)
 A YAGNI audit identified 8 items (~560 lines) of unnecessary code. Completed:

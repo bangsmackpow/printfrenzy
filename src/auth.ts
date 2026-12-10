@@ -21,8 +21,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           const db = (process.env as unknown as { DB: D1Database }).DB;
           if (!db) return null;
 
-          const ip = (request?.headers?.get('x-forwarded-for') || '').split(',')[0]?.trim()
-            || request?.headers?.get('cf-connecting-ip')
+          const ip = request?.headers?.get('cf-connecting-ip')
+            || (request?.headers?.get('x-forwarded-for') || '').split(',')[0]?.trim()
             || 'unknown';
           const userAgent = request?.headers?.get('user-agent') || 'unknown';
           const client = { ip, userAgent };
@@ -39,7 +39,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             return null;
           }
 
-          const inputPass = (credentials?.password as string || "").trim();
+          const inputPass = typeof credentials?.password === 'string' ? credentials.password : '';
           const isMatch = await verifyPassword(inputPass, user.password_hash);
 
           if (isMatch) {

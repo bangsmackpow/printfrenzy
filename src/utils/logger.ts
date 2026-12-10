@@ -9,28 +9,34 @@
 const FLUSH_INTERVAL_MS = 500;
 const MAX_BUFFER_SIZE = 50;
 
-let buffer: Record<string, any>[] = [];
+let buffer: Record<string, unknown>[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const log = {
-  async info(message: string, data: Record<string, any> = {}) {
-    enqueue('info', message, data);
+  async info(message: string, data: Record<string, unknown> = {}) {
+    await enqueue('info', message, data);
   },
-  async error(message: string, data: Record<string, any> = {}) {
-    enqueue('error', message, data);
+  async error(message: string, data: Record<string, unknown> = {}) {
+    await enqueue('error', message, data);
   },
-  async warn(message: string, data: Record<string, any> = {}) {
-    enqueue('warn', message, data);
+  async warn(message: string, data: Record<string, unknown> = {}) {
+    await enqueue('warn', message, data);
   }
 };
 
-function enqueue(level: string, message: string, data: Record<string, any>) {
+async function enqueue(level: 'info' | 'warn' | 'error', message: string, data: Record<string, unknown>) {
   const dataset = process.env.AXIOM_DATASET;
   const token = process.env.AXIOM_TOKEN;
 
   if (!dataset || !token) {
     // Fallback to console if Axiom is not configured
-    (console as any)[level === 'error' ? 'error' : 'log'](`[${level.toUpperCase()}] ${message}`, data);
+    if (level === 'error') {
+      console.error(`[ERROR] ${message}`, data);
+    } else if (level === 'warn') {
+      console.warn(`[WARN] ${message}`, data);
+    } else {
+      console.log(`[INFO] ${message}`, data);
+    }
     return;
   }
 
@@ -43,10 +49,14 @@ function enqueue(level: string, message: string, data: Record<string, any>) {
     runtime: 'edge-cloudflare'
   });
 
-  // Flush once the buffer is large enough or on an interval. Fire-and-forget:
-  // we do not await the fetch so logging never blocks the response.
-  if (buffer.length >= MAX_BUFFER_SIZE) {
-    void flush(dataset, token);
+  // Flush immediately for error/warn or when buffer is full so Edge isolate
+  // eviction cannot drop security/error logs. Info logs batch on a short timer.
+  if (level === 'error' || level === 'warn' || buffer.length >= MAX_BUFFER_SIZE) {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    await flush(dataset, token);
   } else if (!flushTimer) {
     flushTimer = setTimeout(() => {
       flushTimer = null;

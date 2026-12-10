@@ -17,11 +17,11 @@ The goal of this application is to minimize the "clicks-to-print" ratio:
 
 ### 🔔 Live Notifications
 - **Stage Subscriptions**: Subscribe to any production stage (RECEIVED → COMPLETED) and get instant popup notifications when someone moves an order into your watched stage.
-- **Polling-Based**: Checks for new notifications every 5 seconds — no WebSocket infrastructure needed.
+- **Polling-Based**: Checks for new notifications every 10 seconds — no WebSocket infrastructure needed.
 - **Click-to-Navigate**: Click any notification toast to jump directly to that order's new stage in the queue.
 
 ### 📋 Audit Log & Command Center
-- **Just-In-Time Intelligence**: `/admin/audit` is now a Command Center with quick-action buttons to investigate deletions, label purchases, and system clears.
+- **Just-In-Time Intelligence**: `/admin/audit` is now a Command Center with quick-action buttons to investigate deletions, label purchases, system clears, and priority changes.
 - **Production Velocity**: Real-time monitoring of daily order volume for the last 7 days.
 - **Complete History**: Every status change, order edit, note update, deletion, and system clear is logged with who did it, when, and what changed.
 - **Filterable UI**: Filter by action type and by user.
@@ -51,8 +51,8 @@ Protecting the production data and team access:
 
 ### 📅 Current Development Progress
 ✅ **Completed**:
-- **Database Schema**: Unified tables for `users`, `orders`, `audit_logs`, `shipments`, `batch_priorities`, `notification_subscriptions`, and `notifications`. Orders support up to 4 images (`image_url` through `image_url4`) plus per-item priority (`is_priority`, `priority_by`, `priority_at`, `priority_note`); batch-level priority lives in `batch_priorities` (keyed by `order_number`).
-- **Auth Engine**: Switched to `@auth/nextjs (v5)` to support Next.js 16 on the Edge.
+- **Database Schema**: Unified tables for `users`, `orders`, `orders_fts` (FTS5 virtual table), `audit_logs`, `shipments`, `shipment_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, and `rate_limits`. Orders support up to 4 images (`image_url` through `image_url4`) plus per-item priority (`is_priority`, `priority_by`, `priority_at`, `priority_note`); batch-level priority lives in `batch_priorities` (keyed by `order_number`).
+- **Auth Engine**: Switched to `next-auth` (Auth.js v5, `5.0.0-beta.31` / `@auth/core@0.41.2`) to support Next.js 16 on the Edge.
 - **Production Queue**: Dashboard built with item grouping for multi-item Wix orders.
 - **Command Center**: Audit log with intelligence filters and production velocity stats.
 - **Production Print Manifest**: A dedicated sidebar tab for generating global, high-resolution print manifests for all orders in the "PRINTING" stage.
@@ -68,7 +68,7 @@ Protecting the production data and team access:
 - **Staging Workflow**: Added a mandatory "STAGING" step between production and shipping to ensure physical inventory matches digital batches.
 - **Personalization Upgrade**: "Personalization / Prints Name" upgraded to a multi-line textarea in all views.
 - **Automated Security**: Gitleaks, Semgrep, and Trivy run on every push to detect secrets, logic flaws, and dependency vulnerabilities.
-- **Security Hardening**: Error sanitization, R2 upload validation (size/MIME/magic bytes), input validation, PBKDF2 100k iterations, constant-time API key comparison, CSV import limits, backup hardening.
+- **Security Hardening**: Error sanitization, R2 upload validation (size/MIME/magic bytes), input validation, PBKDF2 100k iterations, constant-time API key comparison, and CSV import limits.
 - **Copy Label URL**: One-click clipboard copy for shipping label URLs on the Order Details page.
 - **Shipping Audit Trail**: Every label purchase logged in audit log with tracking number, destination, and user email.
 - **RGC Vinyl Pricing Engine**: Pro-grade square-inch based calculator with mode-based presets (Simple, Layered, Printed), setup fees, shop minimums, and a professional **Print-to-PDF Quote** generator.
@@ -77,7 +77,7 @@ Protecting the production data and team access:
 - **Shipping Resiliency**: Duplicate charge prevention and post-purchase database auto-recovery.
 - **USPS Address Validation**: Client-side format checks + Shippo Address Validation API. Auto-corrects addresses, rejects invalid ones before charges, shows USPS classification (residential/commercial).
 - **R2 Upload Security**: Increased to 20MB limit with MIME whitelist (PNG, JPEG, WEBP, GIF, PDF, HEIC, HEIF, AVIF, SVG, BMP, TIFF) and magic-byte validation.
-- **Comprehensive Axiom Logging**: 17 operations across all API routes logged — login attempts, Wix webhooks, admin CRUD, order lifecycle, shipping, search, notifications, and user changes. Edge-safe with `await log.error` replacing `console.error`.
+- **Comprehensive Axiom Logging**: Operations across API routes are logged via `src/utils/logger.ts` (buffered, fire-and-forget batching replacing `console.error`) — covering login attempts, Wix webhooks, admin CRUD, order lifecycle, shipping, search, notifications, and user changes.
 - **YAGNI Code Cleanup**: ~560 lines of dead/redundant code removed — unused backup utilities, dead reports page, overkill theme API route, duplicate shipping page, and legacy scripts. See [`CLEANUP.md`](./CLEANUP.md).
 - **Notification Query Optimization**: Added a composite index `(user_email, read, timestamp DESC)` on `notifications` and fixed the client poll cursor so it advances on every successful poll (previously it only advanced when new notifications arrived, causing every 10s poll to re-scan all unread rows). Cuts D1 rows-read per poll dramatically.
 - **Cloudflare Best-Practice Alignment**: D1 indexes on all hot query paths (verified with `EXPLAIN QUERY PLAN`), N+1 loops converted to atomic `db.batch()` writes, `SELECT *` trimmed on hot paths, optimized D1 rate limiter cleanup, buffered fire-and-forget Axiom logging, **FTS5 full-text search** replacing the 7-column `%LIKE%` scan, R2 `Cache-Control: immutable` headers, centralized R2 URL config, and a `migrations/` workflow. See `STATUS.md` #29.
@@ -92,27 +92,27 @@ Protecting the production data and team access:
 - **Migrate off `@cloudflare/next-on-pages`** to OpenNext / vinext on Workers — the current builder is deprecated, peer-caps Next at ≤15.5.2, and cannot build patched `next`/`@auth/core` (see Known Constraints). This is the prerequisite for clearing the allowlisted criticals.
 - **Automated Tracking Push**: Automatically update Wix order status and tracking numbers after label purchase.
 - **Barcode Support**: Direct scanning of manifests to trigger movement through the production stages.
-- **Live Dispatch Dashboard**: Real-time status updates across different production workstations.
 - **Email Notifications**: Extend the notification system to send email alerts for critical stage transitions.
 - **Multi-Image Wix/CSV Import**: Add `image_url2-4` support to Wix sync and CSV import (currently only manual orders).
 - **Webhook Retry Handling**: Add retry logic for failed webhook deliveries from Wix.
 - **Scheduled Sync Fallback**: Add cron-based sync as backup if webhooks fail.
+- **Cloudflare WAF Rate-Limiting Rules**: Dashboard-level WAF rules complementing the D1 rate limiter (Workers `[[ratelimits]]` binding is unsupported on Pages).
 
 ---
 
 ### 🔑 Environment Variables
 Add these to your Cloudflare Pages Dashboard:
 - `AUTH_SECRET`: Random 32-character string for JWT encryption.
-- `AUTH_URL`: `https://printfrenzy.pages.dev/api/auth`
+- `AUTH_URL`: Optional fallback base URL (`https://printfrenzy.pages.dev/api/auth`); `trustHost: true` is enabled in `src/auth.ts`.
 - `DB`: D1 Database Binding.
 - `BUCKET`: R2 Bucket Binding.
-- `ACCOUNT_ID`: Cloudflare Account ID.
 - `NPM_CONFIG_LEGACY_PEER_DEPS`: `true` (required — `@cloudflare/next-on-pages` peer-caps Next at ≤15.5.2 while the app runs Next 16.x)
 - `SHIPPO_API_KEY`: API Key for USPS shipping label generation.
 - `SHIPPO_SENDER_ADDRESS_JSON`: JSON string of the default sender address (requires email & phone).
 - `WIX_API_KEY`: Wix API Key (Direct API sync).
 - `WIX_SITE_ID`: Wix Site ID (Direct API sync).
 - `WIX_WEBHOOK_SECRET`: HMAC secret for Wix webhook signature verification (real-time order ingestion).
+- `API_IMPORT_KEY`: Optional secret key (`x-api-key` header) for sessionless automated CSV imports to `/api/orders/import`.
 - `R2_PUBLIC_URL`: Public URL for R2 bucket (e.g., `https://pub-xxxx.r2.dev`).
 - `AXIOM_DATASET`: Axiom dataset name for high-signal logging.
 - `AXIOM_TOKEN`: Axiom API token for event streaming.
@@ -120,8 +120,9 @@ Add these to your Cloudflare Pages Dashboard:
 ---
 
 ### ⚠️ Known Constraints (Security Posture)
-- The app is deployed on Cloudflare **Pages** via `@cloudflare/next-on-pages`, which is **deprecated** and pins `next` to ≤15.5.2 (peer) / `@vercel/next@4.12.4`. As a result we are **pinned to `next@16.2.6` and `next-auth@5.0.0-beta.31`** — bumping either to a security-patched version **fails the Pages build** (verified). This leaves **21 framework/Auth.js advisories open (17 Next + 4 Auth.js)**, all enumerated and justified in [`.github/audit-allowlist.json`](./.github/audit-allowlist.json). Two are unreachable by construction and worth calling out: GHSA-vcvr-r3jv-pc5j (a `next/og` `ImageResponse` RCE) needs no `next/og` import and no OG-image routes (neither exists), and the Image-Optimization SSRF/AVIF advisories are unreachable because every `<Image>` uses `unoptimized` (bypassing `/_next/image`) with a tight `remotePatterns` allowlist. The metadata-image and SSG/ISR cache-poisoning advisories are likewise unreachable (no OG routes; app is dynamic/edge, not SSG/ISR). All are flagged for re-check if the relevant feature is ever added.
-- The CI gate (`.github/audit-gate.mjs`) still **blocks on any *new* production critical** — only the documented pinned set is tolerated.
+- The app is deployed on Cloudflare **Pages** via `@cloudflare/next-on-pages`, which is **deprecated** and pins `next` to ≤15.5.2 (peer) / `@vercel/next@4.12.4`. As a result we are **pinned to `next@16.2.6` and `next-auth@5.0.0-beta.31`** — bumping either to a security-patched version **fails the Pages build** (verified).
+- **21 framework/Auth.js advisories (17 Next + 4 Auth.js)** are currently documented and allowlisted in [`.github/audit-allowlist.json`](./.github/audit-allowlist.json), where `next/og` (`GHSA-vcvr-r3jv-pc5j`), Image-Optimization SSRF/AVIF (`unoptimized` on all `<Image>` components), metadata-image, and SSG/ISR cache-poisoning advisories are unreachable by construction.
+- **CI Gate Currently Failing (8 New Advisories)**: 8 additional `next@16.2.6` advisories have since been published (**29 total** across `next` [25] + `next-auth` [4]; patched floor is now **`next >=16.4.5`**), causing `npm audit --omit=dev --json | node .github/audit-gate.mjs` to currently fail until resolved by migrating off `@cloudflare/next-on-pages` or explicitly triaging the allowlist. Notably, **`GHSA-f3mh-rxg3-f5g2`** (HttpOnly cookie exposure through an internal response header on Next.js Edge runtime routes) is directly relevant because the app uses the Edge runtime.
 - Application-level controls partially offset the auth advisories: `getCurrentUser()` live-role checks (revocation), per-route authorization rather than middleware-only, and fail-closed rate limiting.
-- **The fix** is migrating the deploy target off next-on-pages to **OpenNext or vinext on Workers**, then bumping to patched `next`/`@auth/core` and emptying the allowlist. Until then, treat the Next/Auth.js advisories as accepted, tracked risk.
+- **The fix** is migrating the deploy target off next-on-pages to **OpenNext or vinext on Workers**, then bumping to patched `next >=16.4.5` + `@auth/core >=0.41.3` and emptying the allowlist. Until then, treat the Next/Auth.js advisories as tracked risk.
 
