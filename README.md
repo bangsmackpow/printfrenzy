@@ -29,19 +29,21 @@ The goal of this application is to minimize the "clicks-to-print" ratio:
 ### 🔐 Security & Management
 Protecting the production data and team access:
 - **Unified Security Standards**: PBKDF2 with 100k iterations synchronized across production and administrative scripts.
-- **Live Access Revocation**: `getCurrentUser()` re-reads the role from D1 on every privileged request — deleted or demoted staff lose access immediately, not when their JWT expires.
-- **Rate Limiting (fail-closed)**: login and label-purchase use a D1 limiter that blocks on error and can't be bypassed by concurrent same-second requests.
-- **Double-Charge Protection**: shipping label purchases take an atomic `shipment_locks` claim so two simultaneous requests can't buy two USPS labels.
-- **Upload Validation (fail-closed)**: 20MB cap, MIME whitelist, magic-byte signatures (incl. PDF, webp offset-8), unknown signed types rejected.
-- **Password Management**: Self-service user resets and admin-initiated password resets for all staff.
-- **Destructive Safety**: "Clear All Orders" requires an Admin password re-prompt; runs as one ordered D1 batch (child rows first, FK-safe).
-- **Individual Cleanup**: Admins can delete specific orders or entire Wix groups directly from the queue.
+- **Session & CSRF Protection**: 7-day JWT sessions with `users.token_version` instant revocation on password change or admin reset, same-origin CSRF enforcement (`src/utils/csrf.ts`), `Content-Security-Policy` headers, and IP (`/64`) + per-email login throttling.
+- **Live Access Revocation**: `getCurrentUser()` re-reads `role` and `token_version` from D1 on every privileged request — deleted, demoted, or password-reset staff lose access immediately.
+- **Rate Limiting (fail-closed)**: Login, label-purchase, and `admin_clear` use a D1 limiter that blocks on error, avoids inflating lockouts on blocked retries, and keys authenticated endpoints per user ID.
+- **Double-Charge & Sync Protection**: Shipping label purchases take an atomic `shipment_locks` claim so simultaneous requests cannot buy duplicate USPS labels; Wix Sync takes an atomic `app_locks` concurrency guard (`409` on overlap).
+- **Wix Webhook Protection**: Verifies `x-wix-signature` HMAC against a streaming 1MB-capped body before touching D1, with `webhook_events` replay deduplication.
+- **Upload Validation (fail-closed)**: 20MB cap (512KB cap + multi-pass sanitization for SVGs), `contentDisposition: 'attachment'` on both SVGs and PDFs, ISOBMFF brand verification (`heic`/`heix`/`mif1`/`avif`/`avis`), and UUID storage keys.
+- **Password Management**: Self-service user resets and admin-initiated password resets for all staff (revoking old sessions).
+- **Destructive Safety**: "Clear All Orders" requires an Admin password re-prompt, enforces a fail-closed rate limit (3/15min), runs as one ordered D1 batch (child rows first, FK-safe), and cleans up unreferenced R2 `uploads/`.
+- **Individual Cleanup**: Admins can delete specific orders or entire Wix groups directly from the queue with automatic unreferenced R2 `uploads/` cleanup.
 
 ### 🛠️ Tech Stack
 - **Framework**: Next.js 16.5.1 (Turbopack enabled)
-- **Runtime**: Cloudflare Workers via `@opennextjs/cloudflare`
+- **Runtime**: Cloudflare Workers Paid plan via `custom-worker.mjs` wrapping `@opennextjs/cloudflare` (Smart Placement + daily `0 4 * * *` UTC Cron maintenance)
 - **Database**: Cloudflare D1 (SQLite)
-- **Storage**: Cloudflare R2 (S3-compatible)
+- **Storage**: Cloudflare R2 (`pub-*.r2.dev`)
 - **Auth**: Auth.js v5 (`next-auth@5.0.0-beta.32`)
 - **UI**: React 19.2.3 + Tailwind CSS 4
 - **Language**: TypeScript 5
@@ -90,6 +92,7 @@ Protecting the production data and team access:
 - **Accidental Delete Protection & Hardening**: Type-to-confirm whole-batch deletion (`ADMIN` only, showing cross-stage item counts and preserving paid `shipments`) separated cleanly from single-item removal (`ADMIN`/`MANAGER`), plus migration `0005` (`rate_limits` UUID PK, `shipment_locks` ownership tokens, and new hot-path indexes). See `STATUS.md` #36–37.
 - **Garment Color Swatches & Phase 2 UX Polish**: High-visibility shirt color swatch badges parsed from variant strings across the queue, detail modal, order details, packing slips, and CSV import review; isolated auto-refresh countdown (`AutoRefreshControl`); mobile responsive sidebar drawer; keyboard search navigation; and inline USPS address correction/warning feedback. See `STATUS.md` #38.
 - **Axiom Observability, Scalability & Cloudflare Workers Migration**: Edge-reliable `waitUntil`-backed Axiom logging (`log.batch()`, secret redaction, shared `sanitizeError()`, CSPRNG `PF-XXXX-XXXX` trace IDs, global client error boundary), right-sized thumbnails & batched shipping status lookup, and migration off `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers with patched `next@16.5.1` + `next-auth@5.0.0-beta.32` (emptying `.github/audit-allowlist.json`). See `STATUS.md` #39–41.
+- **P0–P3 Production Hardening, Scaling, Scheduled Maintenance & Legacy Pages Retirement**: Migrations `0006` & `0007`, Smart Placement, `CF_VERSION_METADATA`, daily `0 4 * * *` UTC Cron maintenance (`custom-worker.mjs` + `src/utils/maintenance.ts`), `scope=active` + 25-batch dashboard pagination, cross-tab refresh coordination (`15s` minimum), Wix Sync `app_locks`, CSRF/CSP/`token_version` hardening, printing `decode()` + forced light print CSS, R2 orphan cleanup (`src/utils/r2Cleanup.ts`), fixed CI workflows, and retired legacy `printfrenzy.pages.dev` Pages project. See `STATUS.md` #42.
 
 ⏳ **In Progress / Next Phase**:
 - **Automated Tracking Push**: Automatically update Wix order status and tracking numbers after label purchase.
@@ -98,30 +101,33 @@ Protecting the production data and team access:
 - **Multi-Image Wix/CSV Import**: Add `image_url2-4` support to Wix sync and CSV import (currently only manual orders).
 - **Webhook Retry Handling**: Add retry logic for failed webhook deliveries from Wix.
 - **Scheduled Sync Fallback**: Add cron-based sync as backup if webhooks fail.
-- **Cloudflare WAF Rate-Limiting Rules**: Dashboard-level WAF rules complementing the D1 rate limiter (Workers `[[ratelimits]]` binding is unsupported on Pages).
+- **Cloudflare WAF / Workers `[[ratelimits]]`**: Optional dashboard WAF rules or Workers `[[ratelimits]]` binding to complement the D1 rate limiter.
+- **Optional Custom Domain Cutover**: Production currently serves cleanly on `https://printfrenzy.curtislamasters.workers.dev`; adding a custom domain later requires moving DNS to Cloudflare or using Cloudflare for SaaS Custom Hostnames (external CNAMEs cannot target `*.workers.dev`).
 
 ---
 
 ### 🔑 Environment Variables & Secrets
-Add these secrets to the Cloudflare Worker via `wrangler secret put <NAME>` (or Cloudflare Dashboard → Workers → Settings → Variables and Secrets):
+Production runs on `https://printfrenzy.curtislamasters.workers.dev` (`workers_dev = true`, `preview_urls = false`) with Cloudflare Workers Paid plan and `r2.dev` storage URLs. Configure secrets via `wrangler secret put <NAME>` (or Cloudflare Dashboard → Workers → Settings → Variables and Secrets):
 - `AUTH_SECRET`: Random 32-character string for JWT encryption.
-- `AUTH_URL`: Optional base URL (`https://printfrenzy.rusticgraphiccreations.com/api/auth`); `trustHost: true` is enabled in `src/auth.ts`.
+- `AUTH_URL`: Optional base URL (`https://printfrenzy.curtislamasters.workers.dev/api/auth`); `trustHost: true` is enabled in `src/auth.ts`.
+- `ENVIRONMENT`: Runtime environment name (e.g., `production`).
 - `DB`: D1 Database Binding (configured in `wrangler.toml`).
 - `BUCKET`: R2 Bucket Binding (configured in `wrangler.toml`).
+- `CF_VERSION_METADATA`: Worker Version Metadata binding (`wrangler.toml`) for deployment commit tagging in Axiom.
 - `SHIPPO_API_KEY`: API Key for USPS shipping label generation.
-- `SHIPPO_SENDER_ADDRESS_JSON`: JSON string of the default sender address (requires email & phone).
+- `SHIPPO_SENDER_ADDRESS_JSON`: JSON string of the sender address (required on `/api/shipping/rates`; includes email & phone).
 - `WIX_API_KEY`: Wix API Key (Direct API sync).
 - `WIX_SITE_ID`: Wix Site ID (Direct API sync).
 - `WIX_WEBHOOK_SECRET`: HMAC secret for Wix webhook signature verification (real-time order ingestion).
-- `API_IMPORT_KEY`: Optional secret key (`x-api-key` header) for sessionless automated CSV imports to `/api/orders/import`.
-- `NEXT_PUBLIC_R2_PUBLIC_URL`: Public URL for R2 bucket (e.g., `https://pub-xxxx.r2.dev`).
+- `API_IMPORT_KEY`: Optional secret key (`x-api-key` header) restricted strictly to `POST /api/orders/import`.
+- `R2_PUBLIC_URL` / `NEXT_PUBLIC_R2_PUBLIC_URL`: Public URL for R2 bucket (`https://pub-0a9a68a0e7bd45fd90bf38ff3ec0e00b.r2.dev`).
 - `AXIOM_DATASET`: Axiom dataset name for high-signal logging.
 - `AXIOM_TOKEN`: Axiom API token for event streaming.
 
 ---
 
 ### 🔒 Security & Dependency Posture
-- Migrated from deprecated `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers, upgrading `next` → `16.5.1` and `next-auth` → `5.0.0-beta.32` (`@auth/core@0.41.3+`).
-- [`.github/audit-allowlist.json`](./.github/audit-allowlist.json) is now empty (`allow: []`) and `npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes cleanly.
-- Application-level defense-in-depth remains active: `getCurrentUser()` live-role checks (revocation), per-route authorization, sanitized 500 responses with CSPRNG trace IDs, and fail-closed rate limiting.
+- Migrated from deprecated `@cloudflare/next-on-pages` (legacy Pages project retired and deleted) to `@opennextjs/cloudflare` Workers, upgrading `next` → `16.5.1` and `next-auth` → `5.0.0-beta.32` (`@auth/core@0.41.3+`).
+- [`.github/audit-allowlist.json`](./.github/audit-allowlist.json) is empty (`allow: []`) and `npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes cleanly.
+- Application-level defense-in-depth remains active: `getCurrentUser()` live role + `token_version` checks, same-origin CSRF validation, `Content-Security-Policy` headers, per-route authorization, sanitized 400/500 responses with CSPRNG trace IDs, and fail-closed rate limiting.
 

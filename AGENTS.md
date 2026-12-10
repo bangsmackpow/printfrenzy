@@ -19,13 +19,14 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ## Security Requirements
 
-- Sanitize all API error responses (use `sanitizeError()`)
+- Sanitize all API error responses (use `sanitizeError()`); return HTTP 400 cleanly via `parseJsonBody()` for malformed JSON
 - Validate all inputs: email format, password strength, MIME types, file sizes, URL formats, enum status values, address formats
-- R2 uploads: **20MB limit**, MIME whitelist (including **PDF**), magic-byte verification, UUID-based storage keys
+- Enforce same-origin CSRF (`verifySameOrigin()`), `Content-Security-Policy` headers (`next.config.ts`), `users.token_version` session revocation, and fail-closed `SHIPPO_SENDER_ADDRESS_JSON` + `admin_clear` throttling
+- R2 uploads: **20MB limit** (**512KB cap** + multi-pass sanitization for SVG), MIME whitelist (including **PDF**), `contentDisposition: 'attachment'` on SVGs and PDFs, ISOBMFF brand + magic-byte verification, UUID-based storage keys
 - Shipping: Address validation via Shippo API before rate fetching — rejects invalid addresses, auto-corrects when USPS provides fixes
 - Bulk status cap: 500 orders max per operation
 - CSV limits: 5MB / 10k records max
-- CI: blocking production-deps critical audit via `npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes with an **empty** `.github/audit-allowlist.json` (`allow: []`) now that `next@16.5.1` and `next-auth@5.0.0-beta.32` run on Workers. A separate non-blocking full-tree `npm audit --audit-level=critical` runs informationally.
+- CI: blocking production-deps critical audit via `set -o pipefail && npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` passes with an **empty** `.github/audit-allowlist.json` (`allow: []`) now that `next@16.5.1` and `next-auth@5.0.0-beta.32` run on Workers. A separate non-blocking full-tree `npm audit --audit-level=critical` runs informationally.
 ## UI Conventions
 
 - Tailwind CSS with `font-black`, uppercase tracking
@@ -38,7 +39,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ### Completed
 1. **Audit Logging & Command Center**: `audit_logs` table with `action_type`, `details`, `order_number`. `/admin/audit` transformed into a Command Center with quick-intelligence buttons (Deletions, Labels, System Clears, Priority Changes) and a **Production Velocity** widget (last 7 days).
-2. **Stage Subscriptions & Notifications**: `notification_subscriptions` & `notifications` tables. Bell icon in dashboard header. 10s polling via `/api/notifications/poll`. Toast popups show who moved which order to which stage. Self-filtering (no notifications for own moves).
+2. **Stage Subscriptions & Notifications**: `notification_subscriptions` & `notifications` tables. Bell icon in dashboard header. 30s `after_id` cursor polling via `/api/notifications/poll`. Toast popups show who moved which order to which stage. Self-filtering (no notifications for own moves).
 3. **Order Sheets v3**: Per-batch selection grid with item counts. Select All / Clear All. Prints one item per page as packing slip with QC sign-off checkboxes (Art OK / Printed / Applied).
 4. **Universal Search**: Sidebar search bar under logo. Searches `order_number`, `customer_name`, `product_name`, `variant`, `notes`, `print_name`, `status`. `⌘K` shortcut. 250ms debounce. Dropdown with status badges.
 5. **Security Hardening**: Error sanitization, R2 upload validation (20MB, magic-byte), env var for R2 public URL, constant-time API key comparison, input validation, bulk status cap, CSV limits, removed login console.log, PBKDF2 → 100k iterations (synchronized across production and scripts).
@@ -75,16 +76,18 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 34. **Security Hardening, Backend Correctness & Migration `0005`**: Hardened `rate_limits` (UUID PK against same-second bursts), added `lock_token` ownership to `shipment_locks`, added indexes (`orders(source_order_number)`, `shipments(order_number, customer_name, created_at DESC)`, `LOWER(users.email)`), constant-time PBKDF2 compare, `getCurrentUser()` across all authenticated API routes, sanitized SVG uploads (`attachment`), `POST /api/user/password` validation + rate limiting, normalized notifications `since` UTC comparison, fixed unreachable `/api/admin/audit/users`, fixed `wix:image://` `parts[3]` parsing, added HTTP security headers in `next.config.ts`, fail-closed `.github/audit-gate.mjs`, and updated safe packages (`postcss`, `tailwindcss`, `wrangler`). See `STATUS.md` #37.
 35. **Phase 2 — Frontend Performance, Shirt Color Swatches & Dark Mode**: Added `src/utils/variantUtils.ts` + `src/components/ColorVariantBadge.tsx` (prominent parsed garment color badges/swatches across queue/modal/details/print/import), `src/components/AutoRefreshControl.tsx` (isolated 1s tick + tab-visibility pause), working Light/Dark theme (`ThemeContext.tsx` via `useSyncExternalStore` + Tailwind v4 `@custom-variant dark`), responsive mobile drawer + keyboard search in `Sidebar`, Order Details USPS validation warnings/auto-corrected address/multi-image thumbnails/explicit Global Note confirm, and 0-error repo-wide `npm run lint`. See `STATUS.md` #38.
 36. **Axiom Observability & Global Client Error Boundary**: Upgraded `logger.ts` (`waitUntil` flushing, `log.batch()`, 2.5s timeout + `!res.ok` reporting, secret redaction, `userEmail` normalization, `env`/`commit` tags, protected system fields, `meta` cap), deduplicated 6 route `sanitizeError()` functions into `src/utils/sanitizeError.ts`, upgraded `trace.ts` to CSPRNG `PF-XXXX-XXXX`, batched `/api/telemetry`, and added global `window` error/rejection listeners + `src/app/error.tsx` boundary. See `STATUS.md` #39.
+37. **Phase 3 — Cloudflare Workers Migration & Zero-Allowlist CI**: Migrated off `@cloudflare/next-on-pages` to `@opennextjs/cloudflare` Workers, upgraded `next` → `16.5.1` and `next-auth` → `5.0.0-beta.32`, emptied `.github/audit-allowlist.json`, added `src/utils/cloudflare.ts`, and added Workers CI/deploy workflows. See `STATUS.md` #41.
+38. **P0–P3 Production Hardening, Cron Maintenance & Legacy Pages Retirement**: Applied migrations `0006`–`0007`, enabled Smart Placement + `CF_VERSION_METADATA`, added `custom-worker.mjs` + `src/utils/maintenance.ts` (`0 4 * * *` UTC Cron), added CSRF/CSP/`token_version` revocation/webhook replay guard/Wix Sync `app_locks`, added `?scope=active` + 25-batch dashboard pagination + cross-tab refresh coordination (`15s` min), added R2 orphan cleanup (`src/utils/r2Cleanup.ts`) + `dateUtils.ts` + `global-error.tsx`, fixed CI (`Semgrep`, `checkout@v7`, `setup-node@v7`, `upload-sarif@v4`), set `workers_dev = true` / `preview_urls = false` (`https://printfrenzy.curtislamasters.workers.dev`, Workers Paid plan, `r2.dev`), and deleted the legacy Pages project + merged `feat/workers-migration` branch. See `STATUS.md` #42.
 
 ### Pending / Future
-- **Migrate off `@cloudflare/next-on-pages`** — migrated to `@opennextjs/cloudflare` on Cloudflare Workers on `feat/workers-migration` (`next@16.5.1`, `next-auth@5.0.0-beta.32`, `.github/audit-allowlist.json` emptied); finalize production secrets + custom domain cutover (`printfrenzy.rusticgraphiccreations.com`).
 - Email notifications for critical stage transitions
 - Barcode/QR support on packing slips for scan-based status updates
-- Cloudflare WAF rate-limiting rules (dashboard-level) as an alternative to the D1-backed limiter — note: the Workers `[[ratelimits]]` binding is NOT supported on Cloudflare Pages
+- Optional Cloudflare WAF / Workers `[[ratelimits]]` rules complementing the D1 rate limiter
 - Automated Wix tracking number pushback after label purchase
 - Add `image_url2-4` support to Wix sync & CSV import (currently only manual orders)
 - Webhook retry handling for failed Wix webhook deliveries
 - Scheduled sync fallback (cron-based) if webhooks fail
+- Optional custom domain cutover later (requires moving domain DNS to Cloudflare or Cloudflare for SaaS; production currently serves on `https://printfrenzy.curtislamasters.workers.dev`)
 
 ## Key File Structure
 
@@ -105,6 +108,7 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 
 ### UI Pages
 - `src/app/page.tsx` — root redirect to `/dashboard` or `/login`
+- `src/app/global-error.tsx` — root-layout React fallback boundary reporting fatal errors to `/api/telemetry`
 - `src/app/error.tsx` — global React error boundary reporting to Axiom with recovery actions
 - `src/app/login/page.tsx` — credentials sign-in form
 - `src/app/dashboard/page.tsx` — main queue, notifications, search integration, lightbox, `ItemDetailModal`, priority toggles, configurable auto-refresh, Wix sync
@@ -138,37 +142,43 @@ DTF print queue & production management system. Handles order ingestion (Wix syn
 - `src/components/AutoRefreshControl.tsx` — isolated countdown timer & auto-refresh selector (pauses when tab hidden)
 
 ### Utilities
-- `src/utils/cloudflare.ts` — `getCloudflareEnv()`, `getDB()`, `getBucket()` async Workers bindings helpers via `@opennextjs/cloudflare`
-- `src/utils/hashUtils.ts` — PBKDF2 100k iterations
-- `src/utils/logger.ts` — `waitUntil`-backed Axiom integration (`log.info`/`warn`/`error`/`batch`, 2.5s timeout, redaction, `env`/`commit` tags)
+- `src/utils/cloudflare.ts` — `getCloudflareEnv()`, `getDB()`, `getBucket()`, `getCfVersionMetadata()` async Workers bindings helpers via `@opennextjs/cloudflare`
+- `src/utils/hashUtils.ts` — PBKDF2 100k iterations + constant-time byte comparison
+- `src/utils/logger.ts` — `waitUntil`-backed Axiom integration (`log.info`/`warn`/`error`/`batch`, 2.5s timeout, response body cancellation, redaction, `env`/`commit` tags via `CF_VERSION_METADATA`)
 - `src/utils/sanitizeError.ts` — shared 500 error logger & sanitized response builder across API routes
-- `src/utils/clientLogger.ts` — buffered client-side error & global `window.error`/`unhandledrejection` reporting → `/api/telemetry`
+- `src/utils/clientLogger.ts` — buffered client-side error & global `window.error`/`unhandledrejection` + `pagehide` reporting → `/api/telemetry`
 - `src/utils/trace.ts` — CSPRNG Trace ID generation (`PF-XXXX-XXXX`)
+- `src/utils/csrf.ts` — `verifySameOrigin()` CSRF origin check + clean 400 `parseJsonBody()` helper
+- `src/utils/dateUtils.ts` — UTC SQLite timestamp parser (`parseUtcTimestamp()`) & local formatter
+- `src/utils/r2Cleanup.ts` — best-effort unreferenced R2 `uploads/` orphan deletion
+- `src/utils/maintenance.ts` — scheduled Cron (`0 4 * * *` UTC) cleanup for expired D1 transient tables + >48h unreferenced R2 `uploads/` sweep
 - `src/utils/wixUtils.ts` — image URL transformation
-- `src/utils/variantUtils.ts` — garment color/size parser, swatch color lookup, and PDF URL detector
-- `src/utils/config.ts` — centralized R2 public URL
-- `src/utils/rateLimiter.ts` — D1-backed rate limiter (per-requester cleanup, `INSERT OR IGNORE`, `failClosed` option for auth-sensitive endpoints)
-- `src/utils/session.ts` — `getCurrentUser()` re-validates the session against D1 (live role + instant revocation on delete/demote)
+- `src/utils/variantUtils.ts` — garment color/size parser (word-boundary, longest-match-first), swatch color lookup, and PDF URL detector
+- `src/utils/config.ts` — centralized R2 public URL (`pub-*.r2.dev`)
+- `src/utils/rateLimiter.ts` — D1-backed rate limiter (count-before-insert, IPv6 `/64` grouping, `subjectKey` per-user override, `failClosed` option for auth-sensitive endpoints)
+- `src/utils/session.ts` — `getCurrentUser()` re-validates the session against D1 (live `role` + `token_version` revocation on delete/demote/password-reset)
 
 ### Database & Migrations
-- `schema.sql` — canonical idempotent schema + all indexes
-- `migrations/` — one-off migrations applied via `wrangler d1 migrations apply` (e.g. `0001_orders_fts.sql`, `0002_orders_source_order_number.sql`, `0003_shipment_locks.sql`, `0004_priority.sql`, `0005_security_and_indexes.sql`)
+- `schema.sql` — canonical idempotent schema + all tables (`users`, `orders`, `orders_fts`, `audit_logs`, `shipments`, `shipment_locks`, `app_locks`, `batch_priorities`, `notification_subscriptions`, `notifications`, `webhook_events`, `rate_limits`) & indexes
+- `migrations/` — one-off migrations applied via `wrangler d1 migrations apply`: `0001_orders_fts.sql`, `0002_orders_source_order_number.sql`, `0003_shipment_locks.sql`, `0004_priority.sql`, `0005_security_and_indexes.sql`, `0006_hardening_and_indexes.sql`, `0007_maintenance_and_sync_lock.sql`
 - **D1 foreign keys**: D1 enforces FK constraints by default and `PRAGMA foreign_keys` is a no-op inside a `db.batch`/transaction — to delete parent rows referenced by `audit_logs.order_id`, either delete/null the child rows first or null the link inside an ordered `db.batch` (do NOT rely on a PRAGMA toggle).
-- **Indexes**: all hot query paths are indexed (`orders(status/order_number/created_at/is_priority)`, `audit_logs(action_type/user_email/timestamp/order_id)`, `shipments(order_number)`, `notifications(user_email,read,timestamp)`, `rate_limits(timestamp)`). Verify changes with `EXPLAIN QUERY PLAN` before/after.
+- **Indexes**: all hot query paths are indexed (`orders(status/status+order_number/order_number/source_order_number/created_at/is_priority)`, `UNIQUE users(LOWER(email))`, `audit_logs(action_type/action+ts/user_email/user+ts/timestamp/order_id)`, `shipments(order_number/created_at/order+customer+created)`, `notifications(poll/order_id/order_number/read+ts)`, `notification_subscriptions(stage)`, `webhook_events(received_at)`, `rate_limits(lookup/timestamp)`). Verify changes with `EXPLAIN QUERY PLAN` before/after.
 - **FTS5**: `orders_fts` virtual table + triggers (INSERT/UPDATE/DELETE) keep full-text search in sync. `/api/search` uses `MATCH`. If you change `orders` columns, update `migrations/0001_orders_fts.sql` and re-run it (idempotent). The `source_order_number` dedup column does not need to be in FTS.
 - **CSV Import Dedup**: the dedup key is `order_number|source_order_number + customer_name + product_name + variant + quantity` compared case-insensitively. The original Wix order number is stored in `source_order_number` so future exports of the same orders are flagged as already imported even after the batch name replaces `order_number`.
 
 ### Config, Scripts & CI
-- `next.config.ts`, `open-next.config.ts`, `wrangler.toml`, `scripts/seed-admin.mjs` — Next image/header config + dev proxy, OpenNext Workers config, Wrangler Workers bindings (`DB`, `BUCKET`, `ASSETS`), PBKDF2 admin seed script
-- `.github/workflows/security-scan.yml` — Gitleaks + Semgrep/Trivy (informational, Trivy pinned `@0.30.0`) + blocking production audit below
-- `.github/audit-gate.mjs` — dependency-free production-critical audit gate; reads `npm audit --omit=dev --json`, fails on any critical not allowlisted
+- `custom-worker.mjs`, `next.config.ts`, `open-next.config.ts`, `wrangler.toml`, `scripts/seed-admin.mjs` — Worker wrapper (`fetch` + `scheduled` Cron + Durable Object re-exports), Next image/CSP/security header config + dev proxy, OpenNext Workers config, Wrangler Workers config (`workers_dev = true`, `preview_urls = false`, `[placement]`, `[version_metadata]`, `[observability]` 10% sampling, `[triggers]` Cron, `DB`, `BUCKET`, `ASSETS`), PBKDF2 admin seed script
+- `.github/workflows/worker-ci.yml` — typecheck, lint, OpenNext Worker build, and production audit gate on `master`/`main`
+- `.github/workflows/deploy-worker.yml` — manual `workflow_dispatch` Worker deploy
+- `.github/workflows/security-scan.yml` — Gitleaks + Semgrep (`semgrep/semgrep:latest` SARIF) + Trivy (`@0.35.0` SARIF) + blocking production audit below (`checkout@v7`, `setup-node@v7`, `upload-sarif@v4`)
+- `.github/audit-gate.mjs` — dependency-free production-critical audit gate; reads `npm audit --omit=dev --audit-level=critical --json`, fails on any critical not allowlisted
 - `.github/audit-allowlist.json` — emptied (`allow: []`) following Phase 3 migration to `@opennextjs/cloudflare` Workers with `next@16.5.1` + `next-auth@5.0.0-beta.32`
-- `README.md`, `STATUS.md`, `AGENTS.md` — project documentation
+- `README.md`, `STATUS.md`, `AGENTS.md`, `IDEAS.md`, `CLEANUP.md` — project documentation
 
 ## Workflow Rules
 
 - Always push to GitHub after completing feature batches or documentation updates
 - Update `README.md` and `STATUS.md` after each major feature or security pass
-- Run the production-deps critical gate before pushing: `npm audit --omit=dev --json | node .github/audit-gate.mjs` (mirrors CI; fails only on un-allowlisted runtime criticals). The full-tree `npm audit` is informational — the dev toolchain (next-on-pages→vercel→`tar`) carries non-shipping advisories.
+- Run the production-deps critical gate before pushing: `set -o pipefail && npm audit --omit=dev --audit-level=critical --json | node .github/audit-gate.mjs` (mirrors CI; fails only on un-allowlisted runtime criticals). The full-tree `npm audit` is informational.
 - Privileged API handlers must use `getCurrentUser()` (live D1 role re-validation), not the JWT role, and mutating multi-statement writes must go through `db.batch()` with child-rows-first ordering (D1 enforces FKs by default).
 - Apply schema/migration changes to remote D1 and verify with `EXPLAIN QUERY PLAN` (`wrangler d1 execute ... --remote --file=`, or `wrangler d1 migrations apply`)

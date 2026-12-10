@@ -41,3 +41,10 @@ Low priority. The columns exist in D1 and are used by manual orders. They're har
 ### 10 — (Optional / Minor) Evaluate if `ImageLightbox.tsx` should be downgraded
 
 It's fully functional and used — just overbuilt for its actual usage frequency.
+
+## Post-Migration Cleanup (Cloudflare Workers Cutover)
+
+- Deleted the merged `feat/workers-migration` branch (local + remote) and removed its CI trigger from `.github/workflows/worker-ci.yml`.
+- Removed the empty local `cache/` directory.
+- Pruned 75 historical Cloudflare Pages deployments and permanently deleted the legacy `printfrenzy` Pages project (`printfrenzy.pages.dev`).
+- Configured `workers_dev = true` and `preview_urls = false` in `wrangler.toml` so production serves on `https://printfrenzy.curtislamasters.workers.dev` while disabling per-version preview URLs.

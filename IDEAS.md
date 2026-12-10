@@ -19,4 +19,5 @@
 - [ ] **Webhook Retry Handling & Scheduled Sync Fallback**: Retry failed Wix webhook deliveries and add cron-based sync fallback.
 
 ## 🏗️ Platform & Security
-- [ ] **Migrate off `@cloudflare/next-on-pages`**: Move to OpenNext / vinext on Cloudflare Workers so `next` (`>=16.4.5`) and `@auth/core` (`>=0.41.3`) can be upgraded and the audit allowlist emptied.
+- [x] **Migrate off `@cloudflare/next-on-pages`**: Moved to `@opennextjs/cloudflare` on Cloudflare Workers (`next@16.5.1`, `next-auth@5.0.0-beta.32`), emptied the audit allowlist, added daily Cron maintenance + Smart Placement, and deleted the legacy Pages project.
+- [ ] **Custom Domain Cutover (Optional)**: Production serves on `https://printfrenzy.curtislamasters.workers.dev`. To use `printfrenzy.rusticgraphiccreations.com` later, either transfer DNS to Cloudflare or route via Cloudflare for SaaS Custom Hostnames (external CNAMEs cannot target `*.workers.dev`).
